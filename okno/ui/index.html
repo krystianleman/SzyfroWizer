@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>SzyfroWizer</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="paczek.css">
+  <link rel="stylesheet" href="styl.css">
+  <script type="module" src="glowny.js"></script>
+</head>
+<body>
+  <svg class="symbole" aria-hidden="true">
+    <symbol id="i-spakuj" viewBox="0 0 24 24"><path d="M3 8l2-4h14l2 4v12H3zM3 8h18M12 11v6m-3-3l3 3 3-3"/></symbol>
+    <symbol id="i-rozpakuj" viewBox="0 0 24 24"><path d="M3 9v11h18V9M3 9l3-4m15 4l-3-4M12 16V4m-3.5 3.5L12 4l3.5 3.5"/></symbol>
+    <symbol id="i-zaszyfruj" viewBox="0 0 24 24"><path d="M5 11h14v9H5zM8 11V8a4 4 0 018 0v3M12 14.5v2.5"/></symbol>
+    <symbol id="i-odszyfruj" viewBox="0 0 24 24"><path d="M5 11h14v9H5zM8 11V7a4 4 0 017.7-1.5M12 14.5v2.5"/></symbol>
+    <symbol id="i-sprawdz" viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6zM8.5 12l2.5 2.5 4.5-5"/></symbol>
+    <symbol id="i-harmonogram" viewBox="0 0 24 24"><path d="M4 6h16v5M4 6v14h7M4 10h9M8 3v4m8-4v4"/><circle cx="17" cy="17" r="5"/><path d="M17 14v3l2 1.5"/></symbol>
+    <symbol id="i-klucze" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4.5"/><path d="M11.2 11.8L20 3m-3.5 3.5L19.5 9.5M14 9l2.5 2.5"/></symbol>
+    <symbol id="i-ustawienia" viewBox="0 0 24 24"><path d="M4 7h9m5 0h2M4 17h2m5 0h9"/><circle cx="15.5" cy="7" r="2.5"/><circle cx="8.5" cy="17" r="2.5"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path class="wyp" d="M3 6h6l2 2h10v11H3z"/></symbol>
+    <symbol id="i-plik" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6zM14 3v4h4"/></symbol>
+    <symbol id="i-archiwum" viewBox="0 0 24 24"><path class="wyp" d="M4 8l2-4h12l2 4v12H4z"/><path d="M4 8h16"/><path class="tas" d="M10 4h4v8l-2-1.5L10 12z"/></symbol>
+    <symbol id="i-dysk" viewBox="0 0 24 24"><path d="M3 14l3-8h12l3 8v5H3zM3 14h18M17 16.5h1"/></symbol>
+    <symbol id="i-komputer" viewBox="0 0 24 24"><path d="M3 5h18v11H3zM9 20h6M12 16v4"/></symbol>
+    <symbol id="i-miejsce" viewBox="0 0 24 24"><path d="M6 4h12v16l-6-4-6 4z"/></symbol>
+    <symbol id="i-wstecz" viewBox="0 0 24 24"><path d="M19 12H5m6-6l-6 6 6 6"/></symbol>
+    <symbol id="i-dalej" viewBox="0 0 24 24"><path d="M5 12h14m-6-6l6 6-6 6"/></symbol>
+    <symbol id="i-gora" viewBox="0 0 24 24"><path d="M12 19V5m-6 6l6-6 6 6"/></symbol>
+    <symbol id="i-odswiez" viewBox="0 0 24 24"><path d="M19 12a7 7 0 11-2-5l2 2m0-5v5h-5"/></symbol>
+    <symbol id="i-szukaj" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5.5 5.5"/></symbol>
+    <symbol id="i-zamknij" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+    <symbol id="i-pauza" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></symbol>
+    <symbol id="i-wznow" viewBox="0 0 24 24"><path class="pel" d="M7 5l12 7-12 7z"/></symbol>
+    <symbol id="i-uchwyt" viewBox="0 0 24 24"><path d="M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01"/></symbol>
+    <symbol id="i-strzalka" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
+    <symbol id="i-panel" viewBox="0 0 24 24"><path d="M3 5h18v14H3zM15 5v14"/></symbol>
+    <symbol id="i-oko" viewBox="0 0 24 24"><path d="M2 12c3-5 6-7 10-7s7 2 10 7c-3 5-6 7-10 7s-7-2-10-7z"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="i-dodaj" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-klodka" viewBox="0 0 24 24"><path d="M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 017 0v3"/></symbol>
+  </svg>
+
+  <header class="pasek">
+    <div class="akcje" role="toolbar" aria-label="Działania na zaznaczonych plikach" id="akcje">
+      <button data-akcja="spakuj" title="Spakuj zaznaczone (Ctrl+P)"><svg><use href="#i-spakuj"/></svg><span>Spakuj</span></button>
+      <button data-akcja="rozpakuj" title="Rozpakuj zaznaczone archiwa (Ctrl+E)"><svg><use href="#i-rozpakuj"/></svg><span>Rozpakuj</span></button>
+      <button data-akcja="zaszyfruj" title="Zaszyfruj bez kompresji"><svg><use href="#i-zaszyfruj"/></svg><span>Zaszyfruj</span></button>
+      <button data-akcja="odszyfruj" title="Odszyfruj archiwum"><svg><use href="#i-odszyfruj"/></svg><span>Odszyfruj</span></button>
+      <button data-akcja="sprawdz" title="Sprawdź, czy archiwum jest całe, i napraw je"><svg><use href="#i-sprawdz"/></svg><span>Sprawdź i napraw</span></button>
+      <button data-akcja="harmonogram" title="Automatyczna archiwizacja według harmonogramu"><svg><use href="#i-harmonogram"/></svg><span>Harmonogram</span></button>
+      <button data-akcja="klucze" title="Klucze i zamki archiwów"><svg><use href="#i-klucze"/></svg><span>Klucze</span></button>
+    </div>
+    <div class="akcje akcje-prawe">
+      <button data-akcja="program" title="Ustawienia programu" aria-label="Ustawienia programu"><svg><use href="#i-ustawienia"/></svg></button>
+      <button id="przelacz-zadania" title="Pokaż lub ukryj zadania (Ctrl+J)" aria-label="Zadania" aria-expanded="true" aria-controls="zadania"><svg><use href="#i-panel"/></svg><span class="licznik" id="licznik" hidden></span></button>
+    </div>
+  </header>
+
+  <div class="uklad" id="uklad">
+    <nav class="drzewo" aria-label="Foldery"><ul role="tree" id="drzewo" aria-label="Foldery"></ul></nav>
+
+    <main class="przegladarka">
+      <div class="nawigacja">
+        <button id="wstecz" title="Wstecz (Alt+←)" aria-label="Wstecz"><svg><use href="#i-wstecz"/></svg></button>
+        <button id="dalej" title="Dalej (Alt+→)" aria-label="Dalej"><svg><use href="#i-dalej"/></svg></button>
+        <button id="wyzej" title="Folder wyżej (Backspace)" aria-label="Folder wyżej"><svg><use href="#i-gora"/></svg></button>
+        <button id="odswiez" title="Odśwież (F5)" aria-label="Odśwież"><svg><use href="#i-odswiez"/></svg></button>
+        <div class="sciezka" id="sciezka">
+          <ol id="okruszki" aria-label="Ścieżka"></ol>
+          <input id="pole-sciezki" aria-label="Ścieżka folderu" spellcheck="false" autocomplete="off" hidden>
+        </div>
+        <label class="szukanie"><svg aria-hidden="true"><use href="#i-szukaj"/></svg>
+          <input id="szukaj" type="search" placeholder="Szukaj" aria-label="Szukaj; Enter przeszukuje też podfoldery" spellcheck="false" autocomplete="off"></label>
+      </div>
+      <div class="podpowiedz" id="podpowiedz" hidden></div>
+      <div class="lista" id="lista" role="grid" tabindex="0" aria-label="Pliki" aria-multiselectable="true">
+        <div class="naglowki" role="row" id="naglowki"></div>
+        <div class="tresc" id="tresc" role="rowgroup"></div>
+        <div class="pusto" id="pusto" hidden></div>
+      </div>
+      <footer class="stan" id="stan" role="status"></footer>
+    </main>
+
+    <aside class="zadania" id="zadania" aria-label="Zadania">
+      <section class="silnik" aria-label="Obciążenie komputera">
+        <div class="paczek-miejsce" id="paczek"></div>
+        <div class="bieg">
+          <p class="bieg-nazwa"><span id="bieg-nazwa">Drzemka</span> <span id="bieg-procent"></span></p>
+          <p class="bieg-powod" id="bieg-powod">Brak zadań</p>
+        </div>
+        <dl class="mierniki" id="mierniki"></dl>
+      </section>
+      <div class="karty" id="karty">
+        <div class="grupy" id="grupy" role="status"></div>
+        <ol id="trwajace" aria-label="Zadania w toku"></ol>
+        <div class="zakonczone-pasek" id="zakonczone-pasek" hidden><h2>Zakończone</h2><button id="wyczysc">Wyczyść</button></div>
+        <ol id="zakonczone" aria-label="Zadania zakończone"></ol>
+        <p class="karty-pusto" id="karty-pusto">Zaznacz pliki i wybierz działanie albo upuść je na okno. Tutaj zobaczysz postęp.</p>
+      </div>
+    </aside>
+  </div>
+
+  <div class="baner" id="baner" role="alert" hidden></div>
+  <div class="upuszczanie" id="upuszczanie" hidden><p id="upuszczanie-tekst"></p></div>
+  <div class="dymki" id="dymki" aria-live="polite"></div>
+</body>
+</html>

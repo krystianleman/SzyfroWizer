@@ -1,0 +1,24 @@
+[package]
+name = "rdzen"
+version = "0.0.1"
+edition = "2021"
+
+[dependencies]
+cm = { path = "../cm" }
+szyfry = { path = "../szyfry" }
+regulator = { path = "../regulator" }
+obce = { path = "../obce" }
+getrandom = "*"
+zstd = "0.14"
+lzma-rust2 = "0.27"
+fastcdc = "5"
+blake3 = "1.8"
+reed-solomon-simd = "3.1"
+preflate-rs = "0.7"
+lepton_jpeg = "0.5"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+zip = "9"
+flate2 = "1"

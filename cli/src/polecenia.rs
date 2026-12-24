@@ -1,0 +1,448 @@
+//! Wykonanie jednego polecenia; wspólne dla wiersza poleceń i serwera okna.
+use obce::{Format, Kolizja};
+use rdzen::format::Archiwum;
+use rdzen::prognoza::{self, Korekta};
+use rdzen::{blad, naprawa, pakuj, rozpakuj, Praca, Wynik, ANULOWANO};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use szyfry::{czytaj_kaskade, Dostep, Kdf, KluczPrywatny, KluczPubliczny, Krypto, NowyZamek};
+
+#[derive(Deserialize, Clone)]
+#[serde(default)]
+pub struct Polecenie {
+    pub cmd: String,
+    pub id: String,
+    pub wejscie: Vec<String>,
+    pub archiwum: String,
+    pub cel: String,
+    pub format: String,
+    pub poziom: u8,
+    pub duplikaty: bool,
+    pub wnetrze: bool,
+    pub filtry: bool,
+    pub naprawa: u8,
+    pub szyfr: String,
+    pub kdf: String,
+    pub sila: u8,
+    pub haslo: String,
+    pub plik_klucz: String,
+    pub klucz: String,
+    pub klucze: Vec<String>,
+    pub haslo_klucza: String,
+    pub ukryj_nazwy: bool,
+    pub slownik_mb: usize,
+    pub watki: usize,
+    pub ram_mb: u64,
+    pub test_po: bool,
+    pub czesci_mb: u64,
+    pub wybrane: Option<Vec<String>>,
+    pub kolizja: String,
+    pub po_sukcesie: String,
+    pub grupa: String,
+    pub grupa_ile: usize,
+    pub nowe_haslo: String,
+    pub nowy_klucz: String,
+    pub nr: usize,
+    pub prywatny: String,
+    pub ids: Vec<String>,
+    pub rozszerzenia: Vec<String>,
+    pub wlacz: bool,
+    pub okno_exe: String,
+    /// harmonogram: identyfikator, opis zadania, czy zostawić dotychczasowe hasło
+    pub hid: String,
+    pub wpis: Option<Value>,
+    pub zachowaj_haslo: bool,
+}
+impl Default for Polecenie {
+    fn default() -> Self {
+        let s = String::new;
+        Polecenie {
+            cmd: s(), id: s(), wejscie: vec![], archiwum: s(), cel: s(), format: "szw".into(), poziom: 6, duplikaty: true, wnetrze: true,
+            filtry: true, naprawa: 3, szyfr: s(), kdf: "argon2id".into(), sila: 1, haslo: s(), plik_klucz: s(), klucz: s(), klucze: vec![],
+            haslo_klucza: s(), ukryj_nazwy: true, slownik_mb: 0, watki: 0, ram_mb: 0, test_po: true, czesci_mb: 0, wybrane: None,
+            kolizja: "nazwa".into(), po_sukcesie: s(), grupa: s(), grupa_ile: 0, nowe_haslo: s(), nowy_klucz: s(), nr: 0, prywatny: s(),
+            ids: vec![], rozszerzenia: vec![], wlacz: true, okno_exe: s(),
+            hid: s(), wpis: None, zachowaj_haslo: false,
+        }
+    }
+}
+
+pub fn to_szw(p: &Path) -> bool {
+    let e = p.extension().unwrap_or_default().to_string_lossy().to_lowercase();
+    if e == "szw" || p.to_string_lossy().to_lowercase().ends_with(".szw.001") {
+        return true;
+    }
+    let mut b = [0u8; 8];
+    use std::io::Read;
+    std::fs::File::open(p).and_then(|mut f| f.read_exact(&mut b)).is_ok() && &b == rdzen::format::MAGIC
+}
+
+fn czytaj_tekst(p: &str) -> Wynik<String> {
+    let m = std::fs::metadata(p).map_err(|e| format!("nie mogę otworzyć klucza „{p}”: {e}"))?;
+    if m.len() > 1 << 20 {
+        return blad(format!("„{p}” to nie jest plik klucza"));
+    }
+    std::fs::read_to_string(p).map_err(|_| format!("„{p}” to nie jest plik klucza"))
+}
+fn prywatny(p: &str, haslo: &str) -> Wynik<KluczPrywatny> {
+    let t = czytaj_tekst(p)?;
+    if KluczPrywatny::chroniony(&t) && haslo.is_empty() {
+        return blad("HASLO: plik klucza prywatnego jest chroniony hasłem");
+    }
+    KluczPrywatny::wczytaj(&t, Some(haslo).filter(|h| !h.is_empty()))
+}
+/// Do zamykania wystarczy plik publiczny; z prywatnego wyliczamy publiczny.
+fn publiczny(p: &str, haslo: &str) -> Wynik<KluczPubliczny> {
+    if p.to_lowercase().ends_with(".szwpub") { KluczPubliczny::wczytaj(&czytaj_tekst(p)?) } else { Ok(prywatny(p, haslo)?.publiczny()) }
+}
+fn skrot_pliku(p: &str) -> Wynik<[u8; 32]> {
+    let mut f = std::fs::File::open(p).map_err(|e| format!("nie mogę otworzyć pliku-klucza „{p}”: {e}"))?;
+    let mut h = blake3::Hasher::new();
+    std::io::copy(&mut f, &mut h).map_err(|e| format!("błąd odczytu pliku-klucza: {e}"))?;
+    if h.count() == 0 {
+        return blad("plik-klucz jest pusty");
+    }
+    Ok(*h.finalize().as_bytes())
+}
+
+impl Polecenie {
+    pub fn dostep(&self) -> Wynik<Dostep> {
+        let mut d = Dostep::default();
+        d.haslo = self.haslo.clone();
+        if !self.plik_klucz.is_empty() {
+            d.plik_klucz = Some(skrot_pliku(&self.plik_klucz)?);
+        }
+        if !self.klucz.is_empty() {
+            d.prywatny = Some(prywatny(&self.klucz, &self.haslo_klucza)?);
+        }
+        Ok(d)
+    }
+    fn haslo(&self) -> Option<&str> {
+        Some(self.haslo.as_str()).filter(|h| !h.is_empty())
+    }
+    fn wejscia(&self) -> Vec<PathBuf> {
+        self.wejscie.iter().map(PathBuf::from).collect()
+    }
+    fn krypto(&self) -> Wynik<Option<(Krypto, szyfry::Klucze)>> {
+        let jest_dostep = !self.haslo.is_empty() || !self.plik_klucz.is_empty() || !self.klucze.is_empty();
+        if self.szyfr.is_empty() && !jest_dostep {
+            return Ok(None);
+        }
+        if !jest_dostep {
+            return blad("HASLO: szyfrowanie wymaga hasła, pliku-klucza albo klucza prywatnego lub publicznego");
+        }
+        let w = czytaj_kaskade(if self.szyfr.is_empty() { "xchacha20" } else { &self.szyfr })?;
+        let publiczne = self.klucze.iter().map(|k| publiczny(k, &self.haslo_klucza)).collect::<Wynik<Vec<_>>>()?;
+        let mut zamki: Vec<NowyZamek> = publiczne.iter().map(NowyZamek::Klucz).collect();
+        let d = Dostep { haslo: self.haslo.clone(), plik_klucz: if self.plik_klucz.is_empty() { None } else { Some(skrot_pliku(&self.plik_klucz)?) }, prywatny: None };
+        if !d.pusty() {
+            zamki.push(NowyZamek::Haslo { kdf: Kdf::wybierz(&self.kdf, self.sila)?, dostep: &d });
+        }
+        Krypto::nowe(w, &zamki).map(Some)
+    }
+}
+
+/// Części jednego archiwum (.001…, .partN.rar, .r00) do przeniesienia razem do Kosza.
+fn wszystkie_czesci(p: &Path) -> Vec<PathBuf> {
+    let n = p.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+    let cyfry = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let pasuje: Box<dyn Fn(&str) -> bool> = if let Some(r) = n.strip_suffix(".001") {
+        let r = format!("{r}.");
+        Box::new(move |x| x.strip_prefix(&r).is_some_and(|k| k.len() >= 3 && cyfry(k)))
+    } else if let Some((r, k)) = n.strip_suffix(".rar").and_then(|x| x.rsplit_once(".part")).filter(|x| cyfry(x.1)) {
+        let (r, _) = (format!("{r}.part"), k);
+        Box::new(move |x| x.strip_prefix(&r).and_then(|k| k.strip_suffix(".rar")).is_some_and(cyfry))
+    } else if let Some(r) = n.strip_suffix(".rar") {
+        let r = format!("{r}.r");
+        Box::new(move |x| x.strip_prefix(&r).is_some_and(|k| k.len() == 2 && cyfry(k)))
+    } else {
+        Box::new(|_| false)
+    };
+    let mut v = vec![p.to_path_buf()];
+    if let Some(r) = p.parent().and_then(|f| std::fs::read_dir(f).ok()) {
+        v.extend(r.flatten().filter(|e| { let x = e.file_name().to_string_lossy().to_lowercase(); x != n && pasuje(&x) }).map(|e| e.path()));
+    }
+    v
+}
+
+pub struct Pamiec {
+    pub korekta: Mutex<Korekta>,
+    plik: Option<PathBuf>,
+    /// ostatnia prognoza: wejście i środki przedziałów (czas, rozmiar)
+    ostatnia: Mutex<Option<(Vec<String>, String, Vec<(f64, f64)>)>>,
+}
+impl Pamiec {
+    pub fn wczytaj() -> Pamiec {
+        let plik = std::env::current_exe().ok().map(|p| p.with_file_name("szw_pomiary.json"));
+        let k = plik.as_ref().and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice::<Korekta>(&b).ok()).filter(|k| k.poprawna());
+        Pamiec { korekta: Mutex::new(k.unwrap_or_default()), plik, ostatnia: Mutex::new(None) }
+    }
+    fn klucz(p: &Polecenie) -> String {
+        format!("{}|{}|{}", p.naprawa, p.szyfr, p.wnetrze)
+    }
+    fn naucz(&self, p: &Polecenie, w: &pakuj::Podsumowanie) {
+        let o = self.ostatnia.lock().unwrap().take();
+        let Some((_, _, s)) = o.filter(|o| o.0 == p.wejscie && o.1 == Self::klucz(p) && p.slownik_mb == 0 && p.watki == 0) else { return };
+        // krótkie zadania mierzą głównie start programu, nie szybkość
+        if w.sekundy < 1.0 || !p.test_po {
+            return;
+        }
+        let (c, r) = s[p.poziom.min(12) as usize];
+        let mut k = self.korekta.lock().unwrap();
+        k.ucz(p.poziom, w.sekundy / c, w.po as f64 / r);
+        if let (Some(f), Ok(j)) = (&self.plik, serde_json::to_vec(&*k)) {
+            let _ = std::fs::write(f, j);
+        }
+    }
+}
+
+fn info(a: &Archiwum) -> Value {
+    let k = a.nag.krypto.as_ref();
+    json!({
+        "zaszyfrowane": k.is_some(),
+        "szyfry": k.map(|k| k.warstwy.iter().map(|w| {
+            let n = szyfry::WSZYSTKIE.iter().find(|x| x.0 == w.szyfr).map_or("?", |x| x.1);
+            format!("{n}-{}", w.bity)
+        }).collect::<Vec<_>>()).unwrap_or_default(),
+        "zamki": k.map(|k| k.zamki.iter().map(|z| z.opis()).collect::<Vec<_>>()).unwrap_or_default(),
+        "naprawa": a.nag.naprawa.map_or(0, |n| n.procent),
+        "nazwy_ukryte": a.nag.nazwy_ukryte,
+    })
+}
+
+fn format(s: &str) -> Wynik<Format> {
+    Ok(match s {
+        "zip" => Format::Zip,
+        "7z" => Format::SiedemZ,
+        "tar" => Format::Tar,
+        "tar.gz" => Format::TarGz,
+        "tar.xz" => Format::TarXz,
+        "tar.zst" => Format::TarZst,
+        "tar.bz2" => Format::TarBz2,
+        _ => return blad(format!("nieznany format: {s}")),
+    })
+}
+
+fn spakuj_obcy(p: &Polecenie, pr: &Praca) -> Wynik<Value> {
+    let t = std::time::Instant::now();
+    if !p.klucze.is_empty() || !p.plik_klucz.is_empty() {
+        return blad("klucze działają tylko w formacie .szw");
+    }
+    let f = format(&p.format)?;
+    let cel = std::path::absolute(&p.cel).map_err(|e| e.to_string())?;
+    let (pliki, mut pom) = pakuj::zbierz(&p.wejscia(), &[cel.clone()])?;
+    let przed: u64 = pliki.iter().map(|x| x.rozm).sum();
+    let we: Vec<(PathBuf, String)> = pliki.into_iter().map(|x| (x.sciezka, x.nazwa)).collect();
+    if we.is_empty() {
+        return blad("nie ma czego pakować");
+    }
+    let _ram = pr.reg.rezerwuj(700 << 20, &pr.st).ok_or(ANULOWANO)?;
+    let mut krok = |n: u64, plik: &str| {
+        pr.postep.zrobione.store(n, std::sync::atomic::Ordering::Relaxed);
+        pr.postep.plik(plik);
+        pr.reg.bramka(&pr.st)
+    };
+    pr.postep.etap("Kompresja", przed);
+    // dawne archiwum zastępujemy dopiero sprawdzonym nowym
+    let tmp = pakuj::tymczasowy(&cel);
+    let wynik = obce::spakuj(&tmp, f, &we, p.poziom.min(9), p.haslo(), &mut krok).and_then(|w| {
+        if p.test_po {
+            pr.postep.etap("Test", przed);
+            obce::sprawdz(&tmp, p.haslo(), &mut krok).map_err(|e| if e == obce::ANULOWANO { e } else { format!("archiwum nie przeszło testu odczytu: {e}") })?;
+        }
+        std::fs::rename(&tmp, &cel).map_err(|e| format!("nie mogę zapisać „{}”: {e}", cel.display()))?;
+        Ok(w)
+    });
+    if wynik.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    let w = wynik?;
+    let test = if p.test_po { "PASS" } else { "NOT_RUN" };
+    pom.extend(w.pominiete);
+    let po = std::fs::metadata(&cel).map_or(0, |m| m.len());
+    Ok(json!({"plik": cel, "przed": przed, "po": po, "sekundy": t.elapsed().as_secs_f64(), "plikow": w.plikow, "duplikaty": 0, "naprawa": 0, "test": test, "pominiete": pom}))
+}
+
+fn rozpakuj_dowolne(p: &Polecenie, pr: &Praca) -> Wynik<Value> {
+    let t = std::time::Instant::now();
+    let (we, cel) = (Path::new(&p.archiwum), Path::new(&p.cel));
+    if p.cel.is_empty() {
+        return blad("podaj folder docelowy");
+    }
+    let kol = match p.kolizja.as_str() {
+        "nadpisz" => Kolizja::Nadpisz,
+        "pomin" => Kolizja::Pomin,
+        _ => Kolizja::ZmienNazwe,
+    };
+    let (plikow, bajtow, pom, bledy) = if to_szw(we) {
+        let w = rozpakuj::rozpakuj(we, cel, p.wybrane.as_deref(), &p.dostep()?, kol, pr)?;
+        (w.plikow, w.bajtow, w.pominiete, w.bledy)
+    } else {
+        let l = obce::lista(we, p.haslo())?;
+        let wybrany = |n: &str| p.wybrane.as_ref().is_none_or(|w| w.iter().any(|x| { let x = x.trim_end_matches('/'); n == x || n.strip_prefix(x).is_some_and(|r| r.starts_with('/')) }));
+        pr.postep.etap("Rozpakowanie", l.iter().filter(|x| wybrany(&x.nazwa)).map(|x| x.rozmiar).sum());
+        let _ram = pr.reg.rezerwuj(128 << 20, &pr.st).ok_or(ANULOWANO)?;
+        let mut krok = |n: u64, plik: &str| {
+            pr.postep.zrobione.store(n, std::sync::atomic::Ordering::Relaxed);
+            pr.postep.plik(plik);
+            pr.reg.bramka(&pr.st)
+        };
+        let w = obce::rozpakuj(we, cel, p.wybrane.as_deref(), p.haslo(), kol, &mut krok)?;
+        (w.plikow, w.bajtow, w.pominiete, vec![])
+    };
+    if !bledy.is_empty() {
+        return blad(format!("uszkodzone pliki: {} (pozostałe {plikow} rozpakowano). Pierwszy: {}. Spróbuj „Sprawdź i napraw”.", bledy.len(), bledy[0]));
+    }
+    let mut usuniete = false;
+    let mut uwaga = None;
+    if p.po_sukcesie == "kosz" {
+        // tylko pełne, bezbłędne rozpakowanie całości pozwala ruszyć archiwum
+        if pom.is_empty() && p.wybrane.is_none() && !pr.st.anulowane() {
+            match crate::system::do_kosza(&wszystkie_czesci(we)) {
+                Ok(()) => usuniete = true,
+                Err(e) => uwaga = Some(e),
+            }
+        } else {
+            uwaga = Some("archiwum zostało, bo nie wszystkie pliki rozpakowano".into());
+        }
+    }
+    Ok(json!({"folder": cel, "plikow": plikow, "bajtow": bajtow, "sekundy": t.elapsed().as_secs_f64(), "pominiete": pom, "archiwum_usuniete": usuniete, "uwaga": uwaga}))
+}
+
+fn lista(p: &Polecenie) -> Wynik<Value> {
+    let we = Path::new(&p.archiwum);
+    if to_szw(we) {
+        let a = Archiwum::otworz(we)?;
+        let kl = if a.nag.nazwy_ukryte { a.klucze(&p.dostep()?)? } else { None };
+        let (i, _) = a.indeks(kl.as_ref())?;
+        let z = a.nag.krypto.is_some();
+        let wpisy: Vec<Value> = i.pliki.iter().map(|f| {
+            // udział w bloku, proporcjonalnie do długości
+            let s: f64 = f.zakresy.iter().map(|x| { let b = &i.bloki[x.0 as usize]; x.2 as f64 * b.spak as f64 / b.rozm.max(1) as f64 }).sum();
+            json!({"n": f.nazwa, "r": f.rozm, "s": s as u64, "t": f.czas.0, "f": f.folder, "z": z})
+        }).collect();
+        return Ok(json!({"format": "szw", "wpisy": wpisy, "info": info(&a)}));
+    }
+    let l = obce::lista(we, p.haslo())?;
+    let wpisy: Vec<Value> = l.iter().map(|w| json!({"n": w.nazwa.trim_end_matches('/'), "r": w.rozmiar, "s": w.spakowany, "t": w.czas, "f": w.folder, "z": w.zaszyfrowany})).collect();
+    let z = l.iter().any(|w| w.zaszyfrowany);
+    Ok(json!({"format": obce::rozpoznaj(we).map(|f| format!("{f:?}").to_lowercase()), "wpisy": wpisy, "info": {"zaszyfrowane": z, "szyfry": [], "zamki": [], "naprawa": 0, "nazwy_ukryte": false}}))
+}
+
+fn nowy_plik(p: &Path, tresc: &str) -> Wynik<()> {
+    use std::io::Write;
+    std::fs::File::create_new(p)
+        .and_then(|mut f| f.write_all(tresc.as_bytes()).and_then(|_| f.sync_all()))
+        .map_err(|e| format!("nie mogę zapisać „{}”: {e}", p.display()))
+}
+
+/// Spis leży obok programu; Windows uruchamia okno (bez konsoli), a gdy go nie ma, sam silnik.
+fn harmonogram() -> Wynik<harmonogram::Harmonogram> {
+    let ja = std::env::current_exe().map_err(|e| e.to_string())?;
+    let okno = ja.with_file_name("SzyfroWizer.exe");
+    let (program, arg) = if okno.is_file() { (okno, "--harmonogram") } else { (ja.clone(), "harmonogram-uruchom") };
+    Ok(harmonogram::Harmonogram::nowy(ja.with_file_name("harmonogram.json"), program, arg))
+}
+
+pub fn wykonaj(p: &Polecenie, pr: &Praca, pam: &Pamiec) -> Wynik<Value> {
+    let we = Path::new(&p.archiwum);
+    match p.cmd.as_str() {
+        "spakuj" | "zaszyfruj" => {
+            let mut p = p.clone();
+            if p.cmd == "zaszyfruj" {
+                (p.poziom, p.wnetrze) = (0, false);
+                p.format = "szw".into();
+                if p.szyfr.is_empty() {
+                    p.szyfr = "xchacha20".into();
+                }
+            }
+            if p.cel.is_empty() {
+                return blad("podaj nazwę archiwum");
+            }
+            if p.format != "szw" {
+                return spakuj_obcy(&p, pr);
+            }
+            let op = pakuj::Opcje {
+                poziom: p.poziom, duplikaty: p.duplikaty, wnetrze: p.wnetrze, filtry: p.filtry, naprawa: p.naprawa, krypto: p.krypto()?,
+                ukryj_nazwy: p.ukryj_nazwy, slownik_mb: p.slownik_mb, watki: p.watki, test_po: p.test_po, czesci_mb: p.czesci_mb,
+            };
+            let w = pakuj::pakuj(&p.wejscia(), Path::new(&p.cel), op, pr)?;
+            pam.naucz(&p, &w);
+            serde_json::to_value(w).map_err(|e| e.to_string())
+        }
+        "rozpakuj" | "odszyfruj" => rozpakuj_dowolne(p, pr),
+        "lista" => lista(p),
+        "info" => {
+            if to_szw(we) { Ok(info(&Archiwum::otworz(we)?)) } else { Ok(lista(p)?["info"].take()) }
+        }
+        "sprawdz" => {
+            if to_szw(we) {
+                return rozpakuj::sprawdz(we, &p.dostep()?, pr);
+            }
+            pr.postep.etap("Test", obce::lista(we, p.haslo())?.iter().map(|w| w.rozmiar).sum());
+            match obce::sprawdz(we, p.haslo(), &mut |n, _| { pr.postep.zrobione.store(n, std::sync::atomic::Ordering::Relaxed); pr.reg.bramka(&pr.st) }) {
+                Ok(_) => Ok(json!({"stan": "dobre", "uszkodzone_fragmenty": 0, "pelny": true, "szczegoly": []})),
+                Err(e) if e.starts_with("HASLO:") || e == ANULOWANO || pr.st.anulowane() => Err(e),
+                Err(e) => Ok(json!({"stan": "uszkodzone", "uszkodzone_fragmenty": 0, "pelny": true, "szczegoly": [e]})),
+            }
+        }
+        "napraw" => {
+            if !to_szw(we) {
+                return blad("naprawiać można tylko archiwa .szw z danymi naprawczymi");
+            }
+            let s = naprawa::napraw(we, Path::new(&p.cel), pr)?;
+            Ok(json!({"plik": p.cel, "naprawione": s.uszkodzone, "fragmentow": s.fragmentow, "naglowek": s.naglowek_uszkodzony}))
+        }
+        "zamek_dodaj" | "zmien_haslo" | "zamek_usun" => {
+            let d = p.dostep()?;
+            let mut nd = Dostep::default();
+            nd.haslo = p.nowe_haslo.clone();
+            let kdf = Kdf::wybierz(&p.kdf, p.sila)?;
+            pakuj::zmien_krypto(we, |k| match p.cmd.as_str() {
+                "zamek_usun" => k.usun_zamek(&d, p.nr),
+                "zmien_haslo" => k.zmien_haslo(&d, &nd),
+                _ if !p.nowy_klucz.is_empty() => k.dodaj_zamek(&d, NowyZamek::Klucz(&publiczny(&p.nowy_klucz, &p.haslo_klucza)?)),
+                _ => k.dodaj_zamek(&d, NowyZamek::Haslo { kdf, dostep: &nd }),
+            }, pr)?;
+            Ok(info(&Archiwum::otworz(we)?))
+        }
+        "klucz_nowy" => {
+            let pryw = PathBuf::from(&p.prywatny).with_extension("szwklucz");
+            let publ = pryw.with_extension("szwpub");
+            if publ.exists() {
+                return blad(format!("plik „{}” już istnieje", publ.display()));
+            }
+            let k = KluczPrywatny::generuj()?;
+            nowy_plik(&pryw, &k.zapisz(Some(p.haslo_klucza.as_str()).filter(|h| !h.is_empty()))?)?;
+            nowy_plik(&publ, &k.publiczny().zapisz())?;
+            Ok(json!({"prywatny": pryw, "publiczny": publ, "odcisk": k.publiczny().odcisk()}))
+        }
+        "prognoza" => {
+            let op = prognoza::Opcje { naprawa: p.naprawa, warstwy: if p.szyfr.is_empty() { vec![] } else { czytaj_kaskade(&p.szyfr)? }, wnetrze: p.wnetrze, test_po: p.test_po, slownik_mb: p.slownik_mb };
+            let kor = pam.korekta.lock().unwrap().clone();
+            let w = prognoza::licz(&p.wejscia(), &op, &kor, pr)?;
+            let s = w.poziomy.iter().map(|x| ((x.czas_min * x.czas_max).sqrt(), (x.rozmiar_min + x.rozmiar_max) as f64 / 2.0)).collect();
+            *pam.ostatnia.lock().unwrap() = Some((p.wejscie.clone(), Pamiec::klucz(p), s));
+            serde_json::to_value(w).map_err(|e| e.to_string())
+        }
+        "skojarzenia" => serde_json::to_value(skojarzenia::stan()).map_err(|e| e.to_string()),
+        "skojarz" => skojarzenia::ustaw(&p.rozszerzenia, Path::new(&p.okno_exe)).map(|_| json!({})),
+        "odkojarz" => skojarzenia::cofnij().map(|_| json!({})),
+        "menu" => skojarzenia::menu(p.wlacz, Path::new(&p.okno_exe)).map(|_| json!({})),
+        "harmonogram_lista" => harmonogram()?.lista(),
+        "harmonogram_zapisz" => {
+            let w = serde_json::from_value(p.wpis.clone().ok_or("brak opisu zadania")?).map_err(|e| format!("nieczytelny opis zadania: {e}"))?;
+            let hasla = json!({"haslo": p.haslo, "haslo_klucza": p.haslo_klucza});
+            harmonogram()?.zapisz(w, if p.zachowaj_haslo { None } else { hasla.as_object().cloned() })
+        }
+        "harmonogram_usun" => harmonogram()?.usun(&p.hid).map(|_| json!({})),
+        "harmonogram_wlacz" => harmonogram()?.wlacz(&p.hid, p.wlacz),
+        "harmonogram_uruchom" => harmonogram()?.uruchom(&p.hid, |m| {
+            let p: Polecenie = serde_json::from_value(Value::Object(m)).map_err(|e| format!("nieczytelne ustawienia: {e}"))?;
+            wykonaj(&p, pr, pam).map_err(|e| if pr.st.anulowane() { ANULOWANO.into() } else { e })
+        }),
+        x => blad(format!("nieznane polecenie: {x}")),
+    }
+}

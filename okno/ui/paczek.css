@@ -1,0 +1,125 @@
+/* Paczek – ruch. Animowane są wyłącznie transform i opacity.
+   Pozy spoczynkowe siedzą w atrybutach SVG (paczek.js), więc bez animacji rysunek też jest kompletny. */
+.paczek { display: block; width: 100%; height: 100%; overflow: visible; }
+
+/* przejście między scenami */
+.paczek .pk-scena {
+  opacity: 0; visibility: hidden; transform: scale(.9); transform-origin: 160px 170px;
+  transition: opacity .4s ease, transform .55s cubic-bezier(.3, 1.35, .5, 1), visibility 0s .4s;
+}
+.paczek .pk-aktywna { opacity: 1; visibility: visible; transform: none; transition-delay: 0s; }
+
+/* pauza: niewidoczne sceny, stop(), ukryte okno */
+.paczek .pk-scena:not(.pk-aktywna) *, .paczek.pk-stop *, .pk-ukryte .paczek * { animation-play-state: paused !important; }
+
+/* wspólne */
+.paczek .pk-gwiazda { animation: pk-migot 3.2s ease-in-out infinite; }
+.paczek .pk-g2 { animation-delay: -1.1s; }
+.paczek .pk-g3 { animation-delay: -2.2s; }
+.paczek .pk-dryf { animation: pk-dryf 14s ease-in-out infinite alternate; }
+@keyframes pk-migot { 50% { opacity: .35; transform: scale(.7); } }
+@keyframes pk-dryf { from { transform: translateX(14px); } to { transform: translateX(-18px); } }
+
+/* 0 drzemka */
+.paczek .pk-oddech { animation: pk-oddech 3.6s ease-in-out infinite; }
+.paczek .pk-usta-sen { transform-origin: 14px 26px; animation: pk-usta 3.6s ease-in-out infinite; }
+.paczek .pk-zet { opacity: .95; animation: pk-zet 3.6s ease-in-out infinite; }
+.paczek .pk-zet2 { animation-delay: -1.5s; }
+@keyframes pk-oddech { 50% { transform: scale(1.018, .965); } }
+@keyframes pk-usta { 50% { transform: scale(.65); } }
+@keyframes pk-zet { 0% { opacity: 0; transform: translate(-8px, 12px) scale(.7); } 35%, 65% { opacity: .95; } 100% { opacity: 0; transform: translate(8px, -16px) scale(1.1); } }
+
+/* 1 ślimak */
+.paczek .pk-pelz { animation: pk-pelz 3.4s ease-in-out infinite; }
+.paczek .pk-skorupa { animation: pk-skorupa 3.4s ease-in-out infinite; }
+.paczek .pk-czulki { transform-origin: 246px 176px; animation: pk-czulki 3.4s ease-in-out infinite; }
+@keyframes pk-pelz { 0%, 100% { transform: translateX(-4px); } 50% { transform: translateX(-2px) scaleX(1.045); } }
+@keyframes pk-skorupa { 50% { transform: rotate(3deg) translateY(-2px); } }
+@keyframes pk-czulki { 50% { transform: rotate(5deg); } }
+
+/* 2 spacer: jeden cykl = dwa kroki = 1.1 s */
+.paczek .pk-idz-noga, .paczek .pk-idz-reka { animation: 1.1s linear infinite; }
+.paczek .pk-dalsza { animation-delay: 0s; }
+.paczek .pk-blizsza { animation-delay: -.55s; }
+.paczek .pk-a.pk-idz-noga { animation-name: pk-idz-udo; }
+.paczek .pk-b.pk-idz-noga { animation-name: pk-idz-lydka; }
+.paczek .pk-c.pk-idz-noga { animation-name: pk-idz-stopa; }
+.paczek .pk-a.pk-idz-reka { animation-name: pk-idz-ramie; animation-timing-function: ease-in-out; }
+.paczek .pk-b.pk-idz-reka { animation-name: pk-idz-przedramie; animation-timing-function: ease-in-out; }
+.paczek .pk-podskok { animation: pk-podskok .55s ease-in-out infinite; }
+.paczek .pk-tlo-spacer { animation: pk-tlo 5.2s linear infinite; }
+.paczek .pk-mrug { transform-origin: 15px 6px; animation: pk-mrug 4.3s linear infinite; }
+@keyframes pk-idz-udo { 0%, 100% { transform: rotate(-28deg); } 25% { transform: rotate(-2deg); } 50% { transform: rotate(24deg); } 75% { transform: rotate(-14deg); } }
+@keyframes pk-idz-lydka { 0%, 100% { transform: rotate(4deg); } 25% { transform: rotate(6deg); } 50% { transform: rotate(18deg); } 75% { transform: rotate(52deg); } }
+@keyframes pk-idz-stopa { 0%, 100% { transform: rotate(10deg); } 25% { transform: rotate(-4deg); } 50% { transform: rotate(-20deg); } 75% { transform: rotate(-28deg); } }
+@keyframes pk-idz-ramie { 0%, 100% { transform: rotate(30deg); } 50% { transform: rotate(-24deg); } }
+@keyframes pk-idz-przedramie { 0%, 100% { transform: rotate(-18deg); } 50% { transform: rotate(-46deg); } }
+@keyframes pk-podskok { 0%, 100% { transform: translateY(2px) rotate(1deg); } 50% { transform: translateY(-3px) rotate(-1deg); } }
+@keyframes pk-tlo { to { transform: translateX(-288px); } }
+@keyframes pk-mrug { 0%, 94%, 100% { transform: none; } 97% { transform: scaleY(.1); } }
+
+/* 3 sprint: cykl .52 s */
+.paczek .pk-biegnij-noga, .paczek .pk-biegnij-reka { animation: .52s linear infinite; }
+.paczek .pk-biegnij-noga.pk-blizsza, .paczek .pk-biegnij-reka.pk-blizsza { animation-delay: -.26s; }
+.paczek .pk-a.pk-biegnij-noga { animation-name: pk-bieg-udo; }
+.paczek .pk-b.pk-biegnij-noga { animation-name: pk-bieg-lydka; }
+.paczek .pk-c.pk-biegnij-noga { animation-name: pk-bieg-stopa; }
+.paczek .pk-a.pk-biegnij-reka { animation-name: pk-bieg-ramie; animation-timing-function: ease-in-out; }
+.paczek .pk-b.pk-biegnij-reka { animation-name: pk-bieg-przedramie; animation-timing-function: ease-in-out; }
+.paczek .pk-sus { animation: pk-sus .26s ease-in-out infinite; }
+.paczek .pk-cien-sprint { transform-origin: 160px 266px; animation: pk-cien .26s ease-in-out infinite; }
+.paczek .pk-tlo-sprint { animation: pk-tlo 1s linear infinite; }
+.paczek .pk-smugi path { animation: pk-smuga .7s linear infinite; }
+.paczek .pk-kurz { opacity: .85; animation: pk-kurz .78s ease-out infinite; }
+.paczek .pk-smugi .pk-s2, .paczek .pk-kurz.pk-s2 { animation-delay: -.26s; }
+.paczek .pk-smugi .pk-s3, .paczek .pk-kurz.pk-s3 { animation-delay: -.5s; }
+.paczek .pk-scena3 .pk-klapaL { animation: pk-trzepL .3s ease-in-out infinite alternate; }
+.paczek .pk-scena4 .pk-klapaL { animation: pk-trzepR .3s ease-in-out infinite alternate; }
+.paczek .pk-scena3 .pk-klapaP, .paczek .pk-scena4 .pk-klapaP { animation: pk-trzepP .26s ease-in-out infinite alternate; }
+@keyframes pk-bieg-udo { 0%, 100% { transform: rotate(-72deg); } 25% { transform: rotate(-16deg); } 50% { transform: rotate(46deg); } 75% { transform: rotate(-22deg); } }
+@keyframes pk-bieg-lydka { 0%, 100% { transform: rotate(48deg); } 25% { transform: rotate(16deg); } 50% { transform: rotate(42deg); } 75% { transform: rotate(112deg); } }
+@keyframes pk-bieg-stopa { 0%, 100% { transform: rotate(4deg); } 25% { transform: rotate(-14deg); } 50% { transform: rotate(-14deg); } 75% { transform: rotate(-20deg); } }
+@keyframes pk-bieg-ramie { 0%, 100% { transform: rotate(56deg); } 50% { transform: rotate(-16deg); } }
+@keyframes pk-bieg-przedramie { 0%, 100% { transform: rotate(-88deg); } 50% { transform: rotate(-78deg); } }
+@keyframes pk-sus { 0%, 100% { transform: translateY(3px); } 50% { transform: translateY(-6px); } }
+@keyframes pk-cien { 50% { transform: scaleX(.8); opacity: .25; } }
+@keyframes pk-smuga { from { transform: translateX(90px); opacity: 0; } 40% { opacity: 1; } to { transform: translateX(-70px); opacity: 0; } }
+@keyframes pk-kurz { from { transform: translate(24px, 4px) scale(.3); opacity: .95; } to { transform: translate(-26px, -12px) scale(1.25); opacity: 0; } }
+@keyframes pk-trzepL { from { transform: rotate(-16deg); } to { transform: rotate(-32deg); } }
+@keyframes pk-trzepR { from { transform: rotate(32deg); } to { transform: rotate(18deg); } }
+@keyframes pk-trzepP { from { transform: rotate(-26deg); } to { transform: rotate(-38deg); } }
+
+/* 4 rakieta */
+.paczek .pk-lot { transform-origin: 170px 180px; animation: pk-lot 2.6s ease-in-out infinite; }
+.paczek .pk-jezdziec { animation: pk-jezdziec .42s ease-in-out infinite alternate; }
+.paczek .pk-peleryna { animation: pk-peleryna .62s ease-in-out infinite alternate; }
+.paczek .pk-a.pk-piesc { animation: pk-piesc 1.3s ease-in-out infinite alternate; }
+.paczek .pk-pl1 { animation: pk-plomien .19s ease-in-out infinite alternate; }
+.paczek .pk-pl2 { animation: pk-plomien .15s ease-in-out infinite alternate-reverse; }
+.paczek .pk-pl3 { animation: pk-plomien .12s ease-in-out infinite alternate; }
+.paczek .pk-pl4 { animation: pk-plomien .1s ease-in-out infinite alternate-reverse; }
+.paczek .pk-dym { opacity: .8; animation: pk-dym 1.2s ease-out infinite; }
+.paczek .pk-dym.pk-s2 { animation-delay: -.4s; }
+.paczek .pk-dym.pk-s3 { animation-delay: -.8s; }
+.paczek .pk-iskra { animation: pk-iskra .6s linear infinite; }
+.paczek .pk-iskra.pk-s2 { animation-delay: -.2s; }
+.paczek .pk-iskra.pk-s3 { animation-delay: -.4s; }
+.paczek .pk-ped { animation: pk-ped .8s linear infinite; }
+.paczek .pk-ped.pk-s2 { animation-delay: -.3s; }
+.paczek .pk-ped.pk-s3 { animation-delay: -.55s; }
+.paczek .pk-mija { animation: pk-mija 5s linear infinite; }
+.paczek .pk-mija.pk-s2 { animation-delay: -2.4s; }
+@keyframes pk-lot { 0%, 100% { transform: translate(-3px, 3px) rotate(-1deg); } 50% { transform: translate(4px, -4px) rotate(1.2deg); } }
+@keyframes pk-jezdziec { from { transform: translateY(.8px) rotate(-1deg); } to { transform: translateY(-1.5px) rotate(1deg); } }
+@keyframes pk-peleryna { from { transform: rotate(5deg) skewY(-5deg) scaleX(.97); } to { transform: rotate(-5deg) skewY(6deg) scaleX(1.03); } }
+@keyframes pk-piesc { from { transform: rotate(-100deg); } to { transform: rotate(-112deg); } }
+@keyframes pk-plomien { from { transform: scale(.88, 1.05); } to { transform: scale(1.12, .94); } }
+@keyframes pk-dym { from { transform: translate(18px, -14px) scale(.45); opacity: .9; } to { transform: translate(-20px, 16px) scale(1.3); opacity: 0; } }
+@keyframes pk-iskra { from { transform: translateX(34px); opacity: 1; } to { transform: translateX(-30px) scale(.4); opacity: 0; } }
+@keyframes pk-ped { from { transform: translateX(80px); opacity: 0; } 40% { opacity: .6; } to { transform: translateX(-90px); opacity: 0; } }
+@keyframes pk-mija { from { transform: translate(40px, -16px); } 50% { opacity: .95; } to { transform: translate(-50px, 26px); opacity: 0; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .paczek * { animation: none !important; }
+  .paczek .pk-scena { transform: none; transition: opacity .2s linear, visibility 0s .2s; }
+}

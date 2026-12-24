@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "glowne",
+  "description": "Okno glowne: tylko zdarzenia i wlasne polecenia programu",
+  "windows": ["glowne"],
+  "permissions": ["core:event:default", "core:webview:default"]
+}

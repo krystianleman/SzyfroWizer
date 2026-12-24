@@ -1,0 +1,378 @@
+// Pasek zadań: karty, kolejność, obciążenie komputera.
+import { $, el, ikona, przycisk, bajty, bajtyOdDo, czas, czasOdDo, plikow, archiwow, toSzw, nazwaPliku, folderPliku, dymek, odmiana } from "./pomoc.js";
+import { Silnik, wywolaj, bezZnacznika } from "./most.js";
+import { zapytajOHaslo, otwarte } from "./okienka.js";
+
+const zadania = new Map(); // id -> zadanie
+let naKoniec = () => {};
+let ponownie = () => {};
+const NAZWY = { spakuj: "Pakowanie", zaszyfruj: "Szyfrowanie", rozpakuj: "Rozpakowanie", odszyfruj: "Odszyfrowanie", sprawdz: "Sprawdzanie", napraw: "Naprawa", harmonogram: "Archiwizacja" };
+const CZYNNE = ["czeka", "trwa", "pauza"];
+
+export const trwa = () => [...zadania.values()].filter((z) => CZYNNE.includes(z.stan));
+export const wszystkieZadania = () => [...zadania.values()];
+
+const bezHasel = ({ haslo, haslo_klucza, ...reszta }) => reszta;
+
+/** Zleca zadanie silnikowi. `cmd` z hasłami idzie od razu dalej, w karcie zostaje bez nich. */
+export function zlec({ rodzaj, nazwa, cmd, uklad }) {
+  const z = { id: Silnik.noweId(), rodzaj, nazwa, cmd: bezHasel(cmd), uklad, stan: "czeka", el: null, cz: {} };
+  zadania.set(z.id, z);
+  rysujKarte(z);
+  $("trwajace").append(z.el);
+  wyslij(z, cmd);
+  ile();
+  return z;
+}
+function wyslij(z, cmd) {
+  Silnik.wyslij({ ...cmd, id: z.id }).catch((e) => zakoncz(z, { ok: false, blad: String(e) }));
+}
+
+function rysujKarte(z) {
+  const c = z.cz;
+  c.uchwyt = el("button", { class: "uchwyt", type: "button", "aria-label": "Zmień kolejność: przeciągnij albo użyj strzałek", title: "Przeciągnij, żeby zmienić kolejność" }, ikona("uchwyt"));
+  c.pauza = el("button", { type: "button", onclick: () => pauza(z) });
+  c.x = el("button", { type: "button", onclick: () => (CZYNNE.includes(z.stan) ? anuluj(z) : usun(z)) }, ikona("zamknij"));
+  c.tasma = el("i", {});
+  c.pasek = el("div", { class: "tasma", role: "progressbar", "aria-valuemin": 0, "aria-valuemax": 100, "aria-label": NAZWY[z.rodzaj] + " " + z.nazwa }, c.tasma);
+  c.etap = el("span", {});
+  c.procent = el("span", {});
+  c.opis = el("div", { class: "karta-opis" });
+  c.p1 = el("p", {});
+  c.p2 = el("p", {});
+  c.p3 = el("p", { class: "plik-teraz" });
+  c.opis.append(c.p1, c.p2, c.p3);
+  c.dol = el("div", { class: "karta-dol" });
+  z.el = el("li", { class: "karta" },
+    el("div", { class: "karta-gora" }, c.uchwyt, ikona(z.rodzaj === "napraw" ? "sprawdz" : z.rodzaj), el("div", { class: "karta-nazwa" }, el("b", { title: z.nazwa }, z.nazwa)), c.pauza, c.x),
+    (c.wEtapie = el("div", { class: "karta-etap" }, c.etap, c.procent)), c.pasek, c.opis, c.dol);
+  z.el._z = z;
+  przeciaganieKarty(z);
+  stanKarty(z);
+}
+
+function stanKarty(z) {
+  const c = z.cz, czynne = CZYNNE.includes(z.stan);
+  z.el.classList.toggle("stoi", z.stan === "pauza" || z.stan === "czeka");
+  z.el.classList.toggle("blad", z.stan === "blad");
+  c.uchwyt.hidden = !czynne;
+  c.pauza.hidden = !czynne || !!z.haslo; // silnik nie ma już tego zadania
+  c.pasek.hidden = c.wEtapie.hidden = !czynne;
+  const p = z.stan === "pauza";
+  c.pauza.replaceChildren(ikona(p ? "wznow" : "pauza"));
+  c.pauza.title = p ? "Wznów" : "Pauza";
+  c.pauza.setAttribute("aria-label", c.pauza.title);
+  c.x.title = czynne ? "Anuluj" : "Usuń z listy";
+  c.x.setAttribute("aria-label", c.x.title);
+  if (z.stan === "czeka") c.etap.textContent = z.powod || "Czeka na swoją kolej";
+  if (p) c.etap.textContent = "Wstrzymane";
+}
+
+const naTekst = (e, t) => { if (e.textContent !== t) e.textContent = t; };
+function postep(m) {
+  const z = zadania.get(m.id);
+  if (!z || !CZYNNE.includes(z.stan)) return;
+  if (z.stan === "czeka") { z.stan = "trwa"; stanKarty(z); }
+  const c = z.cz;
+  const p = m.wszystko > 0 ? Math.min(100, (m.zrobione / m.wszystko) * 100) : 0;
+  z.procent = p;
+  c.tasma.style.transform = `translateX(${p - 100}%)`;
+  c.pasek.setAttribute("aria-valuenow", Math.round(p));
+  if (z.stan !== "pauza") naTekst(c.etap, m.etap || NAZWY[z.rodzaj]);
+  naTekst(c.procent, m.wszystko > 0 ? Math.floor(p) + "%" : "");
+  const zostalo = z.stan === "pauza" ? "" : m.zostalo_max > 0 ? "Zostało " + czasOdDo(m.zostalo_min || 0, m.zostalo_max) : "Szacuję czas…";
+  naTekst(c.p1, [zostalo, m.szybkosc > 0 && z.stan !== "pauza" ? bajty(m.szybkosc) + "/s" : ""].filter(Boolean).join(", "));
+  naTekst(c.p2, [m.wszystko > 0 ? `${bajty(m.zrobione)} z ${bajty(m.wszystko)}` : "", m.wynik_dotad > 0 ? `wynik ${bajty(m.wynik_dotad)}` : "", m.waskie ? `ogranicza: ${m.waskie}` : ""].filter(Boolean).join(", "));
+  naTekst(c.p3, m.plik || "");
+  c.p3.title = m.plik || "";
+}
+
+function czeka(m) {
+  const z = zadania.get(m.id);
+  if (!z || !CZYNNE.includes(z.stan)) return;
+  z.powod = m.powod ? m.powod[0].toUpperCase() + m.powod.slice(1) : "";
+  if (z.stan !== "pauza") z.stan = "czeka";
+  stanKarty(z);
+}
+
+function pauza(z) {
+  if (!Silnik.dziala) return;
+  const stop = z.stan !== "pauza";
+  Silnik.wyslij({ cmd: stop ? "pauza" : "wznow", id: z.id }).catch((e) => dymek(String(e)));
+  z.stan = stop ? "pauza" : z.procent === undefined ? "czeka" : "trwa";
+  z.cz.p1.textContent = "";
+  stanKarty(z);
+  if (!stop && z.stan === "trwa") z.cz.etap.textContent = NAZWY[z.rodzaj];
+}
+async function anuluj(z) {
+  // po błędzie hasła silnik zakończył to zadanie i na „anuluj” nie odpowie
+  if (z.haslo) return zakoncz(z, { ok: false, anulowane: true });
+  z.cz.x.disabled = true;
+  z.cz.etap.textContent = "Anuluję…";
+  await Silnik.wyslij({ cmd: "anuluj", id: z.id }).catch(() => zakoncz(z, { ok: false, anulowane: true }));
+}
+export const anulujWszystkie = () => Promise.all(trwa().map(anuluj));
+function usun(z) {
+  zadania.delete(z.id);
+  z.el.remove();
+  pustki();
+}
+
+// ---------- zakończenie ----------
+
+function zakoncz(z, m) {
+  if (!CZYNNE.includes(z.stan)) return;
+  z.haslo = false;
+  if (!m.ok && m.haslo && Silnik.dziala) return potrzebneHaslo(z, m);
+  z.stan = m.ok ? "ok" : m.anulowane ? "anulowane" : "blad";
+  z.cz.x.disabled = false;
+  z.cz.opis.replaceChildren();
+  z.cz.dol.replaceChildren();
+  $("zakonczone").prepend(z.el);
+  const pisz = (klasa, ...t) => z.cz.opis.append(el("p", { class: klasa }, ...t));
+  if (z.stan === "ok") wynik(z, m.wynik || {}, pisz);
+  else if (z.stan === "anulowane") pisz("", NAZWY[z.rodzaj] + " anulowane.");
+  else pisz("zle", bezZnacznika(m.blad));
+  if (z.stan !== "ok" && z.uklad) z.cz.dol.append(przycisk("Ponów", () => { usun(z); ponownie(z); }, "maly"));
+  stanKarty(z);
+  // udane karty nie rosną bez końca, błędy zostają do zamknięcia
+  const udane = [...$("zakonczone").children].filter((k) => k._z.stan === "ok" && !k._z.uwagi);
+  udane.slice(40).forEach((k) => usun(k._z));
+  ile();
+  naKoniec(z, m);
+}
+
+function wynik(z, w, pisz) {
+  const pokaz = (s, tekst = "Pokaż w folderze") => s && z.cz.dol.append(przycisk(tekst, () => wywolaj("pokaz_w_folderze", { sciezka: s }).catch((e) => dymek(String(e))), "maly"));
+  const wCzasie = w.sekundy >= 0 ? " w " + czas(w.sekundy) : "";
+  if (z.rodzaj === "spakuj" || z.rodzaj === "zaszyfruj") {
+    const proc = w.przed > 0 ? Math.round((w.po / w.przed) * 100) : 100;
+    pisz("", el("strong", {}, bajty(w.po)), z.rodzaj === "zaszyfruj" ? ` zaszyfrowane${wCzasie}` : ` z ${bajty(w.przed)} (${proc}%)${wCzasie}`);
+    pisz("", [plikow(w.plikow || 0), w.duplikaty > 0 ? `powtórzenia pominięte: ${bajty(w.duplikaty)}` : ""].filter(Boolean).join(", "));
+    if (w.test === "PASS") pisz("dobrze", "Test odczytu: wszystko się zgadza.");
+    else if (w.test && w.test !== "NOT_RUN") { z.uwagi = true; pisz("zle", "Test odczytu nie przeszedł: " + w.test + ". Nie usuwaj oryginałów."); }
+    else pisz("uwaga", "Bez testu odczytu.");
+    listaUwag(z, w.pominiete, (n) => `Nie spakowano ${plikow(n)}`);
+    pokaz(w.plik || z.cmd.cel);
+  } else if (z.rodzaj === "rozpakuj" || z.rodzaj === "odszyfruj") {
+    pisz("", el("strong", {}, plikow(w.plikow || 0)), `, ${bajty(w.bajtow || 0)}${wCzasie}`);
+    if (w.archiwum_usuniete) pisz("dobrze", "Archiwum przeniesione do Kosza.");
+    else if (z.cmd.po_sukcesie === "kosz") { z.uwagi = true; pisz("uwaga", w.uwaga ? w.uwaga[0].toUpperCase() + w.uwaga.slice(1) + "." : "Archiwum zostało na miejscu."); }
+    listaUwag(z, w.pominiete, (n) => `Pominięto ${plikow(n)}`);
+    pokaz(w.folder || z.cmd.cel, "Otwórz folder");
+  } else if (z.rodzaj === "sprawdz") {
+    const ile = w.uszkodzone_fragmenty || 0, fr = odmiana(ile, "fragment", "fragmenty", "fragmentów");
+    if (w.stan === "dobre") w.pelny === false ? pisz("dobrze", "Zapis archiwum jest cały. Zawartości bez hasła nie da się sprawdzić.") : pisz("dobrze", "Archiwum jest całe.");
+    else {
+      z.uwagi = true;
+      pisz("zle", w.stan === "do_naprawy" ? `Uszkodzone, ale da się naprawić (${fr}).` : ile ? `Uszkodzone: ${fr}, naprawa się nie uda.` : "Archiwum jest uszkodzone, a naprawa się nie uda.");
+      // dane naprawcze ma tylko format .szw
+      if (w.stan !== "do_naprawy") pisz("", "Rozpakuj je, żeby odzyskać nieuszkodzone pliki.");
+      else if (toSzw(z.cmd.archiwum)) z.cz.dol.append(przycisk("Napraw", () => napraw(z.cmd.archiwum), "maly glowny"));
+    }
+    listaUwag(z, w.szczegoly, () => "Szczegóły", false);
+  } else if (z.rodzaj === "harmonogram") {
+    pisz("", el("strong", {}, bajty(w.rozmiar || 0)), wCzasie);
+    if (w.stan === "ok") pisz("dobrze", "Test odczytu: wszystko się zgadza.");
+    else { z.uwagi = true; pisz("uwaga", "Archiwum jest niepełne: " + w.opis + "."); }
+    pokaz(w.plik);
+  } else if (z.rodzaj === "napraw") {
+    pisz("dobrze", "Naprawione archiwum zapisane jako osobny plik.");
+    listaUwag(z, w.szczegoly, () => "Szczegóły", false);
+    pokaz(w.plik || z.cmd.cel);
+  }
+}
+function listaUwag(z, lista, tytul, uwaga = true) {
+  if (!Array.isArray(lista) || !lista.length) return;
+  if (uwaga) z.uwagi = true;
+  z.cz.opis.append(el("details", {}, el("summary", { class: uwaga ? "uwaga" : "" }, tytul(lista.length)),
+    el("ul", {}, lista.slice(0, 200).map((t) => el("li", {}, String(t))), lista.length > 200 && el("li", {}, `i ${lista.length - 200} więcej`))));
+}
+
+export async function napraw(archiwum) {
+  const roz = archiwum.match(/\.[^.\\]+$/)?.[0] || "";
+  const proponowana = await wywolaj("wolna_nazwa", { folder: folderPliku(archiwum), nazwa: nazwaPliku(archiwum).slice(0, roz ? -roz.length : undefined) + " (naprawione)", rozszerzenie: roz });
+  const [cel] = await wywolaj("wybierz", { wybor: { rodzaj: "zapisz", tytul: "Zapisz naprawione archiwum", folder: folderPliku(proponowana), nazwa: nazwaPliku(proponowana), filtry: [] } });
+  if (!cel) return;
+  if (cel.toLowerCase() === archiwum.toLowerCase()) return dymek("Zapisz naprawione archiwum pod inną nazwą. Uszkodzony plik zostaje, dopóki nie sprawdzisz wyniku.");
+  zlec({ rodzaj: "napraw", nazwa: nazwaPliku(archiwum), cmd: { cmd: "napraw", archiwum, cel } });
+}
+
+function potrzebneHaslo(z, m) {
+  z.haslo = true;
+  z.stan = "czeka";
+  z.powod = "Potrzebne hasło";
+  z.cz.opis.replaceChildren(z.cz.p1, z.cz.p2, z.cz.p3);
+  z.cz.p1.textContent = bezZnacznika(m.blad);
+  z.cz.p2.textContent = z.cz.p3.textContent = "";
+  const podaj = async () => {
+    const inne = trwa().filter((x) => x.haslo && x !== z);
+    const o = await zapytajOHaslo(z.cmd.archiwum, { inne: inne.length });
+    if (!o) return;
+    for (const x of [z, ...(o.wszystkie ? inne : [])]) if (x.haslo) zHaslem(x, o.dostep);
+  };
+  z.cz.dol.replaceChildren(przycisk("Podaj hasło", podaj, "maly glowny"));
+  stanKarty(z);
+  if (!otwarte() && trwa().filter((x) => x.haslo).length === 1) podaj();
+}
+function zHaslem(z, dostep) {
+  z.haslo = false;
+  z.powod = "";
+  z.cz.dol.replaceChildren();
+  z.cz.p1.textContent = "";
+  // silnik zakończył poprzednie zadanie, więc powtórka dostaje nowe id
+  zadania.delete(z.id);
+  z.id = Silnik.noweId();
+  zadania.set(z.id, z);
+  stanKarty(z);
+  wyslij(z, { ...z.cmd, ...dostep });
+}
+
+// ---------- grupy archiwów ----------
+
+/** Silnik wybrał, czy grupa idzie równolegle, czy po kolei: jeden wiersz nad kartami. */
+function kolejkaGrupy(m) {
+  const n = trwa().filter((z) => z.cmd.grupa === m.grupa).length;
+  if (!n) return;
+  document.getElementById("g-" + m.grupa)?.remove();
+  const razem = m.tryb === "rownolegle";
+  const ok = m.czas >= 1 ? `, ok. ${czas(m.czas)}` : "";
+  const inaczej = m.czas_drugi > m.czas && m.czas >= 1 ? ` (${razem ? "po kolei" : "równolegle"} ok. ${czas(m.czas_drugi)})` : "";
+  $("grupy").append(el("p", { id: "g-" + m.grupa }, el("b", {}, `${archiwow(n)} ${razem ? "równolegle" : "jedno po drugim"}`),
+    `${razem && m.naraz < n ? `, po ${m.naraz} naraz` : ""}${ok}${inaczej}${m.powod ? ": " + m.powod : ""}.`));
+}
+function porzadekGrup() {
+  const zywe = new Set(trwa().map((z) => "g-" + z.cmd.grupa));
+  for (const p of [...$("grupy").children]) if (!zywe.has(p.id)) p.remove();
+}
+
+// ---------- kolejność ----------
+
+function wyslijKolejnosc() {
+  const ids = [...$("trwajace").children].map((k) => k._z.id);
+  if (ids.length > 1) Silnik.wyslij({ cmd: "kolejnosc", ids }).catch(() => {});
+}
+function przeciaganieKarty(z) {
+  const u = z.cz.uchwyt, ol = $("trwajace");
+  u.addEventListener("keydown", (e) => {
+    const s = e.key === "ArrowUp" ? z.el.previousElementSibling : e.key === "ArrowDown" ? z.el.nextElementSibling : null;
+    if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+    e.preventDefault();
+    if (!s) return;
+    e.key === "ArrowUp" ? s.before(z.el) : s.after(z.el);
+    u.focus();
+    wyslijKolejnosc();
+  });
+  u.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    u.focus();
+    u.setPointerCapture(e.pointerId);
+    let baza = e.clientY, zmieniono = false;
+    z.el.classList.add("niesiona");
+    const ruch = (e) => {
+      // przestawiam sąsiada, nie niesioną kartę: wyjęcie jej ze strony zerwałoby przeciąganie
+      const { previousElementSibling: p, nextElementSibling: n } = z.el;
+      const przed = z.el.offsetTop;
+      let dy = e.clientY - baza;
+      if (p && dy < -(p.offsetHeight / 2 + 10)) { z.el.after(p); zmieniono = true; }
+      else if (n && dy > n.offsetHeight / 2 + 10) { z.el.before(n); zmieniono = true; }
+      baza += z.el.offsetTop - przed; // karta zmieniła miejsce, wskaźnik nie
+      z.el.style.transform = `translateY(${e.clientY - baza}px)`;
+    };
+    const koniec = () => {
+      u.removeEventListener("pointermove", ruch);
+      z.el.classList.remove("niesiona");
+      z.el.style.transform = "";
+      if (zmieniono) wyslijKolejnosc();
+    };
+    u.addEventListener("pointermove", ruch);
+    u.addEventListener("lostpointercapture", koniec, { once: true });
+  });
+}
+
+// ---------- pasek i licznik ----------
+
+function pustki() {
+  const zak = $("zakonczone").children.length;
+  $("karty-pusto").hidden = zadania.size > 0;
+  $("zakonczone-pasek").hidden = !zak;
+}
+function ile() {
+  const n = trwa().length;
+  pustki();
+  porzadekGrup();
+  $("licznik").hidden = !n;
+  $("licznik").textContent = n;
+  wywolaj("ile_zadan", { ile: n }).catch(() => {});
+}
+
+// ---------- obciążenie ----------
+
+const BIEGI = ["Drzemka", "Ślimak", "Spacer", "Sprint", "Rakieta"];
+let maskotka = { bieg() {}, stop() {}, start() {} };
+let mier = null;
+
+function zastepnik(miejsce) {
+  // bez paczek.js zostaje sam numer biegu
+  const n = el("strong", {}, "0");
+  miejsce.append(ikona("archiwum"), n);
+  return { bieg: (b) => (n.textContent = b), stop() {}, start() {} };
+}
+function miernik(nazwa) {
+  const moje = el("i", { class: "moje" }), inne = el("i", { class: "inne" }), tekst = el("dd", {});
+  return { el: el("div", {}, el("dt", {}, nazwa), el("dd", { class: "miernik", "aria-hidden": "true" }, moje, inne), tekst), moje, inne, tekst };
+}
+function stan(m) {
+  const b = Math.max(0, Math.min(4, m.bieg | 0));
+  maskotka.bieg(b);
+  naTekst($("bieg-nazwa"), BIEGI[b]);
+  naTekst($("bieg-procent"), b === 0 ? "" : (m.procent | 0) + "%");
+  naTekst($("bieg-powod"), m.powod ? m.powod[0].toUpperCase() + m.powod.slice(1) : trwa().length ? "" : "Brak zadań");
+  const szer = (e, p) => (e.style.width = Math.max(0, Math.min(100, p)) + "%");
+  const { cpu, ram } = mier;
+  szer(cpu.moje, m.cpu_my);
+  szer(cpu.inne, m.cpu_inne);
+  naTekst(cpu.tekst, `${m.cpu_my | 0}%, inne ${m.cpu_inne | 0}%`);
+  const c = m.ram_calosc || 1;
+  szer(ram.moje, (m.ram_zajety / c) * 100);
+  szer(ram.inne, ((c - m.ram_wolny - m.ram_zajety) / c) * 100);
+  naTekst(ram.tekst, `${bajty(m.ram_zajety)}, wolne ${bajty(m.ram_wolny)}`);
+}
+
+export function widocznosc(widac) {
+  document.documentElement.classList.toggle("pk-ukryte", !widac);
+  widac ? maskotka.start() : maskotka.stop();
+}
+
+/** Awaria silnika: wszystko, co trwało, kończy się błędem z możliwością ponowienia. */
+export function przerwane() {
+  const t = trwa();
+  t.forEach((z) => zakoncz(z, { ok: false, blad: "Silnik przerwał pracę, zanim zadanie się skończyło." }));
+  return t.length;
+}
+
+export async function start(opcje) {
+  ({ naKoniec, ponownie } = opcje);
+  mier = { cpu: miernik("CPU"), ram: miernik("RAM") };
+  $("mierniki").replaceChildren(mier.cpu.el, mier.ram.el);
+  $("wyczysc").onclick = () => [...$("zakonczone").children].forEach((k) => usun(k._z));
+  Silnik.on("postep", postep);
+  Silnik.on("czeka", czeka);
+  Silnik.on("kolejka", kolejkaGrupy);
+  Silnik.on("stan", stan);
+  Silnik.on("koniec", (m) => zadania.has(m.id) && zakoncz(zadania.get(m.id), m));
+  await new Promise((ok) => {
+    const s = el("script", { src: "paczek.js" });
+    s.onload = s.onerror = ok;
+    document.head.append(s);
+  });
+  try {
+    maskotka = window.Paczek ? window.Paczek.wstaw($("paczek")) : zastepnik($("paczek"));
+  } catch (e) {
+    console.error("Paczek:", e);
+    $("paczek").replaceChildren();
+    maskotka = zastepnik($("paczek"));
+  }
+  maskotka.bieg(0);
+}

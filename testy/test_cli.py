@@ -1,0 +1,414 @@
+# Testy prawdziwego szw.exe: polecenia, serwer, grupy, Kosz (tylko pliki testowe), prognoza.
+# Użycie: py -3.12 testy\test_cli.py [szw.exe] [nazwa_testu...]
+import hashlib, json, os, queue, random, shutil, subprocess, sys, tempfile, threading, time, traceback
+from pathlib import Path
+
+ARG = sys.argv[1:]
+SZW = ARG.pop(0) if ARG and ARG[0].lower().endswith('.exe') else str(Path(__file__).parents[1] / 'target/release/szw.exe')
+SIEDEM = os.environ.get('SZW_7ZIP') or r'C:\Program Files\7-Zip\7z.exe'
+BAZA = Path(tempfile.gettempdir()) / 'szw_testy/cli' / str(os.getpid())
+UKRYTE = 0x08000000
+
+
+def szw(*a, ok=True, wej=None):
+    r = subprocess.run([SZW, *map(str, a)], capture_output=True, input=wej, creationflags=UKRYTE, timeout=300)
+    wy, bl = r.stdout.decode('utf-8'), r.stderr.decode('utf-8')
+    if ok is not None:
+        assert (r.returncode == 0) == ok, f'kod {r.returncode}: {a}\n{wy}\n{bl}'
+    return wy, bl
+
+
+def js(*a, ok=True):
+    wy, _ = szw(*a, '--json', ok=ok)
+    return json.loads(wy.strip().splitlines()[-1])
+
+
+def odcisk(f):
+    f = Path(f)
+    return {str(p.relative_to(f)): hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else 'folder' for p in f.rglob('*')}
+
+
+def dane(f, mb=1, ziarno=1):
+    r = random.Random(ziarno)
+    slowa = ['apteka', 'zażółć', 'lek', 'suma', 'gęślą', 'wiersz', 'kod', 'tabela']
+    (f / 'pod folder/pusty').mkdir(parents=True)
+    (f / 'zażółć.txt').write_text(' '.join(r.choice(slowa) + str(r.randrange(999)) for _ in range(int(mb * 100_000))), encoding='utf-8')
+    (f / 'pod folder/los.bin').write_bytes(r.randbytes(200_000))
+    (f / 'pod folder/zero.dat').write_bytes(b'')
+    return f
+
+
+class Serwer:
+    def __init__(s, exe=None, **env):
+        s.p = subprocess.Popen([exe or SZW, 'serwer'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, creationflags=UKRYTE, env={**os.environ, **env})
+        s.wsz, s.k = [], queue.Queue()
+        threading.Thread(target=s._czytaj, daemon=True).start()
+        assert s.czekaj(lambda w: w['typ'] == 'gotowy')['wersja'] == '0.01'
+
+    def _czytaj(s):
+        for w in s.p.stdout:
+            w = json.loads(w.decode('utf-8'))
+            s.wsz.append(w)
+            s.k.put(w)
+
+    def slij(s, *polecenia):
+        s.p.stdin.write(''.join(json.dumps(x, ensure_ascii=False) + '\n' for x in polecenia).encode('utf-8'))
+        s.p.stdin.flush()
+
+    def czekaj(s, war, t=120):
+        for w in list(s.wsz):
+            if war(w):
+                return w
+        kon = time.time() + t
+        while time.time() < kon:
+            try:
+                w = s.k.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            if war(w):
+                return w
+        raise AssertionError(f'nie doczekano; ostatnie: {s.wsz[-5:]}')
+
+    def koniec(s, id, t=120):
+        return s.czekaj(lambda w: w['typ'] == 'koniec' and w['id'] == id, t)
+
+    def zrob(s, id, cmd, **p):
+        s.slij({'cmd': cmd, 'id': id, **p})
+        return s.koniec(id)
+
+    def zamknij(s, t=120):
+        if not s.p.stdin.closed:
+            s.p.stdin.close()
+        return s.p.wait(t)
+
+
+def test_obieg_i_wybor(f):
+    d = dane(f / 'dane')
+    w = js('spakuj', f / 'a.szw', d)
+    assert w['ok'] and w['wynik']['test'] == 'PASS' and w['wynik']['plikow'] == 3, w
+    szw('rozpakuj', f / 'a.szw', f / 'wy')
+    assert odcisk(f / 'wy/dane') == odcisk(d)
+    l = js('lista', f / 'a.szw')['wynik']
+    assert l['format'] == 'szw' and {'dane/zażółć.txt', 'dane/pod folder/pusty'} <= {x['n'] for x in l['wpisy']}
+    szw('rozpakuj', f / 'a.szw', f / 'cz', 'dane/zażółć.txt')
+    assert [p.name for p in (f / 'cz').rglob('*') if p.is_file()] == ['zażółć.txt']
+    assert js('sprawdz', f / 'a.szw')['wynik']['stan'] == 'dobre'
+    assert '100' in szw('prognoza', d)[0] or 'poziom' in szw('prognoza', d)[0]
+    szw('rozpakuj', f / 'nie_ma.szw', f / 'x', ok=False)
+    szw('bzdura', ok=False)
+    szw('spakuj', f / 'b.szw', d, '--poziom', '13', ok=False)
+    assert not (f / 'b.szw').exists()
+
+
+def test_szyfry_i_klucze(f):
+    d = dane(f / 'dane', 0.2)
+    nazwy = 'xchacha20 chacha20 aes-gcm-128 aes-gcm-192 aes-gcm-256 aes-gcm-siv aes-ctr aegis ascon serpent-192 twofish camellia-256 aria-192 kaskada2 kaskada3 aes-gcm-256+serpent-128'.split()
+    for i, s in enumerate(nazwy):
+        a = f / f'{i}.szw'
+        kdf = ['argon2id', 'scrypt', 'pbkdf2'][i % 3]
+        szw('spakuj', a, d, '--szyfr', s, '--haslo', 'tajne', '--poziom', 1, '--kdf', kdf, '--sila', 0)
+        szw('rozpakuj', a, f / f'wy{i}', '--haslo', 'tajne')
+        assert odcisk(f / f'wy{i}/dane') == odcisk(d), s
+        r = js('rozpakuj', a, f / 'zle', '--haslo', 'inne', ok=False)
+        assert r['haslo'] is True and 'HASLO' not in r['blad'], r
+        assert 'zażółć'.encode() not in a.read_bytes()
+        assert not (f / 'zle').exists() or not any(p.is_file() for p in (f / 'zle').rglob('*'))
+    # hasło z potoku, brak hasła
+    szw('rozpakuj', f / '0.szw', f / 'potok', '--haslo', '-', wej='tajne\r\n'.encode())
+    assert js('lista', f / '0.szw', ok=False)['haslo'] is True
+    # klucze: prywatny z hasłem i bez, zamykanie samym publicznym
+    k = js('klucz-nowy', f / 'ja.szwklucz')['wynik']
+    assert len(k['odcisk']) > 8
+    szw('klucz-nowy', f / 'ja.szwklucz', ok=False)
+    szw('klucz-nowy', f / 'chr.szwklucz', '--haslo-klucza', 'kk')
+    szw('spakuj', f / 'k.szw', d, '--klucz', f / 'ja.szwpub', '--klucz', f / 'chr.szwpub', '--poziom', 1)
+    szw('rozpakuj', f / 'k.szw', f / 'k1', '--klucz', f / 'ja.szwklucz')
+    szw('rozpakuj', f / 'k.szw', f / 'k2', '--klucz', f / 'chr.szwklucz', '--haslo-klucza', 'kk')
+    assert odcisk(f / 'k1') == odcisk(f / 'k2') and odcisk(f / 'k1/dane') == odcisk(d)
+    assert js('rozpakuj', f / 'k.szw', f / 'k3', '--klucz', f / 'chr.szwklucz', ok=False)['haslo'] is True
+    # zamki
+    i = js('info', f / 'k.szw')['wynik']
+    assert i['zaszyfrowane'] and len(i['zamki']) == 2, i
+    szw('zamek-dodaj', f / 'k.szw', '--nowe-haslo', 'h2', '--klucz', f / 'ja.szwklucz')
+    szw('zmien-haslo', f / 'k.szw', '--nowe-haslo', 'h3', '--haslo', 'h2')
+    szw('rozpakuj', f / 'k.szw', f / 'k4', '--haslo', 'h3')
+    szw('rozpakuj', f / 'k.szw', f / 'k5', '--haslo', 'h2', ok=False)
+    szw('zamek-usun', f / 'k.szw', 0, '--haslo', 'h3')
+    assert len(js('info', f / 'k.szw')['wynik']['zamki']) == 2
+    # plik-klucz, zaszyfrowanie bez kompresji
+    (f / 'pk').write_bytes(b'losowe bajty')
+    szw('zaszyfruj', f / 'z.szw', d, '--plik-klucz', f / 'pk')
+    szw('odszyfruj', f / 'z.szw', f / 'zz', '--plik-klucz', f / 'pk')
+    assert odcisk(f / 'zz/dane') == odcisk(d)
+
+
+def test_naprawa(f):
+    (f / 'd.bin').write_bytes(random.Random(5).randbytes(3_000_000))
+    szw('spakuj', f / 'a.szw', f / 'd.bin', '--naprawa', 10)
+    b = bytearray((f / 'a.szw').read_bytes())
+    wzor = bytes(b)
+    b[500_000:600_000] = bytes(100_000)
+    (f / 'z.szw').write_bytes(b)
+    wy, _ = szw('sprawdz', f / 'z.szw', ok=False)
+    assert json.loads(wy)['stan'] == 'do_naprawy', wy
+    szw('rozpakuj', f / 'z.szw', f / 'wy', ok=False)
+    assert not (f / 'wy/d.bin').exists()
+    szw('napraw', f / 'z.szw', f / 'n.szw')
+    assert (f / 'n.szw').read_bytes() == wzor
+    b[500_000:1_500_000] = bytes(1_000_000)
+    (f / 'z.szw').write_bytes(b)
+    szw('napraw', f / 'z.szw', f / 'n2.szw', ok=False)
+    assert not (f / 'n2.szw').exists()
+
+
+def test_obce_formaty_z_7z(f):
+    d = dane(f / 'dane', 0.3)
+    for r in ['zip', '7z', 'tar', 'tar.gz', 'tar.xz', 'tar.zst']:
+        a = f / f'a.{r}'
+        w = js('spakuj', a, d, '--format', r)
+        assert w['wynik']['test'] == 'PASS', w
+        szw('rozpakuj', a, f / f'my_{r}')
+        assert odcisk(f / f'my_{r}/dane') == odcisk(d), r
+        if not os.path.isfile(SIEDEM):
+            continue
+        wy = f / f's_{r}'
+        subprocess.run([SIEDEM, 'x', '-y', f'-o{wy}', str(a)], check=True, capture_output=True, creationflags=UKRYTE)
+        if r.startswith('tar.'):
+            t = next(wy.iterdir())
+            subprocess.run([SIEDEM, 'x', '-y', f'-o{wy}', str(t)], check=True, capture_output=True, creationflags=UKRYTE)
+        assert odcisk(wy / 'dane') == odcisk(d), f'7z inaczej czyta {r}'
+    if not os.path.isfile(SIEDEM):
+        print('NOT_RUN porównanie z 7-Zipem: brak', SIEDEM)
+        return
+    for r in ['zip', '7z']:
+        a = f / f'h.{r}'
+        subprocess.run([SIEDEM, 'a', '-psekret', str(a), str(d)], check=True, capture_output=True, creationflags=UKRYTE)
+        assert js('rozpakuj', a, f / f'x_{r}', ok=False)['haslo'] is True
+        assert js('rozpakuj', a, f / f'x_{r}', '--haslo', 'zle', ok=False)['haslo'] is True
+        szw('rozpakuj', a, f / f'y_{r}', '--haslo', 'sekret')
+        assert odcisk(f / f'y_{r}/dane') == odcisk(d)
+
+
+def test_serwer_zadania(f):
+    d = dane(f / 'dane', 6)
+    s = Serwer()
+    pro = s.zrob('q', 'prognoza', wejscie=[str(d)], naprawa=3, szyfr='', wnetrze=True)['wynik']
+    assert len(pro['poziomy']) == 13 and all(p['czas_min'] <= p['czas_max'] and p['rozmiar_min'] <= p['rozmiar_max'] for p in pro['poziomy'])
+    # wiele naraz, polskie znaki, postęp i stan
+    s.slij(*[{'cmd': 'spakuj', 'id': f'z{i}', 'wejscie': [str(d)], 'cel': str(f / f'ą{i}.szw'), 'poziom': 8} for i in range(5)])
+    for i in range(5):
+        w = s.koniec(f'z{i}')
+        assert w['ok'], w
+    assert any(w['typ'] == 'stan' and 0 <= w['bieg'] <= 4 for w in s.wsz)
+    assert any(w['typ'] == 'postep' and w['etap'] == 'Kompresja' for w in s.wsz), 'brak postępu'
+    assert any(w['typ'] == 'czeka' for w in s.wsz), 'brak informacji o kolejce'
+    # nieczytelny wiersz nie kładzie silnika
+    s.p.stdin.write(b'to nie json\n\xff\xfe\n')
+    s.p.stdin.flush()
+    s.czekaj(lambda w: w['typ'] == 'blad')
+    # pauza zatrzymuje, anulowanie sprząta
+    s.slij({'cmd': 'spakuj', 'id': 'p', 'wejscie': [str(d)], 'cel': str(f / 'p.szw'), 'poziom': 12})
+    s.czekaj(lambda w: w['typ'] == 'postep' and w['id'] == 'p' and w['zrobione'] > 0)
+    s.slij({'cmd': 'pauza', 'id': 'p'})
+    time.sleep(1.5)
+    a = [w['zrobione'] for w in s.wsz if w.get('id') == 'p' and w['typ'] == 'postep'][-1]
+    time.sleep(1.5)
+    b = [w['zrobione'] for w in s.wsz if w.get('id') == 'p' and w['typ'] == 'postep'][-1]
+    assert a == b, 'pauza nie zatrzymuje'
+    s.slij({'cmd': 'wznow', 'id': 'p'})
+    s.czekaj(lambda w: w['typ'] == 'postep' and w.get('id') == 'p' and w['zrobione'] > b)
+    s.slij({'cmd': 'anuluj', 'id': 'p'})
+    w = s.koniec('p')
+    assert w['anulowane'] and not w['ok'], w
+    assert not [p for p in f.iterdir() if p.name.startswith('p.szw')], 'śmieci po anulowaniu'
+    # anulowanie w formacie obcym też jest anulowaniem, nie błędem
+    s.slij({'cmd': 'spakuj', 'id': 'o', 'wejscie': [str(d)], 'cel': str(f / 'o.7z'), 'format': '7z', 'poziom': 9})
+    s.czekaj(lambda w: w['typ'] == 'postep' and w['id'] == 'o')
+    s.slij({'cmd': 'anuluj', 'id': 'o'})
+    w = s.koniec('o')
+    assert w['ok'] or w['anulowane'], w
+    if not w['ok']:
+        assert not [p for p in f.iterdir() if p.name.startswith('o.7z')]
+    # zamknięcie wejścia: rozpoczęte zadanie kończy się samo
+    s.slij({'cmd': 'spakuj', 'id': 'k', 'wejscie': [str(d)], 'cel': str(f / 'k.szw'), 'poziom': 9})
+    assert s.zamknij() == 0
+    assert s.koniec('k', 5)['ok'] and (f / 'k.szw').exists()
+
+
+def grupa(s, g, archiwa, cel, **p):
+    s.slij(*[{'cmd': 'rozpakuj', 'id': f'{g}-{i}', 'archiwum': str(a), 'cel': str(cel), 'grupa': g, 'grupa_ile': len(archiwa), **p} for i, a in enumerate(archiwa)])
+    return [s.koniec(f'{g}-{i}') for i in range(len(archiwa))]
+
+
+def test_grupy_i_kosz(f):
+    arch = []
+    for i in range(4):
+        d = f / f'we{i}/wspolny'
+        d.mkdir(parents=True)
+        for n in range(40):
+            (d / f'{n}.txt').write_text(f'archiwum {i} plik {n}')
+        r = ['szw', 'zip', '7z', 'szw'][i]
+        a = f / f'a{i}.{r}'
+        szw('spakuj', a, d, '--format', r)
+        arch.append(a)
+    s = Serwer()
+    w = grupa(s, 'g1', arch, f / 'cel', kolizja='nazwa', po_sukcesie='kosz')
+    assert all(x['ok'] and x['wynik']['archiwum_usuniete'] for x in w), w
+    tresci = {p.read_text() for p in (f / 'cel').rglob('*.txt')}
+    assert len(tresci) == 160, f'zostało {len(tresci)} z 160 plików'
+    assert not any(a.exists() for a in arch), 'archiwa miały trafić do Kosza'
+    k = s.czekaj(lambda w: w['typ'] == 'kolejka' and w['grupa'] == 'g1')
+    assert k['tryb'] in ('rownolegle', 'po_kolei') and k['powod'] and k['czas'] <= k['czas_drugi'] * 1.001 + 1e-6, k
+    # archiwum zostaje: uszkodzone, z pominiętymi plikami, wybrane tylko niektóre
+    dd = dane(f / 'dd', 0.2)
+    dobre, zle = f / 'dobre.szw', f / 'zle.szw'
+    szw('spakuj', dobre, dd, '--naprawa', 0)
+    b = bytearray(dobre.read_bytes())
+    b[len(b) // 2] ^= 1
+    zle.write_bytes(b)
+    w = grupa(s, 'g2', [dobre, zle], f / 'c2', kolizja='nazwa', po_sukcesie='kosz')
+    assert w[0]['ok'] and not dobre.exists() and not w[1]['ok'] and zle.exists(), w
+    szw('spakuj', dobre, dd)
+    w = grupa(s, 'g3', [dobre], f / 'c2', kolizja='pomin', po_sukcesie='kosz')
+    assert w[0]['ok'] and not w[0]['wynik']['archiwum_usuniete'] and dobre.exists() and w[0]['wynik']['uwaga'], w
+    w = grupa(s, 'g4', [dobre], f / 'c4', wybrane=['dd/zażółć.txt'], po_sukcesie='kosz')
+    assert w[0]['ok'] and dobre.exists(), w
+    # części: do Kosza idą wszystkie
+    (f / 'duzy.bin').write_bytes(random.Random(3).randbytes(2_500_000))
+    szw('spakuj', f / 'cz.szw', f / 'duzy.bin', '--czesci-mb', 1)
+    assert (f / 'cz.szw.003').exists()
+    w = grupa(s, 'g5', [f / 'cz.szw.001'], f / 'c5', po_sukcesie='kosz')
+    assert w[0]['ok'] and not list(f.glob('cz.szw*')), w
+    # anulowanie w grupie nie blokuje reszty
+    arch = [f / f'n{i}.szw' for i in range(3)]
+    for a in arch:
+        szw('spakuj', a, dd)
+    s.slij({'cmd': 'rozpakuj', 'id': 'n0', 'archiwum': str(arch[0]), 'cel': str(f / 'c6'), 'grupa': 'g6', 'grupa_ile': 3},
+           {'cmd': 'anuluj', 'id': 'n0'},
+           {'cmd': 'rozpakuj', 'id': 'n1', 'archiwum': str(arch[1]), 'cel': str(f / 'c6'), 'grupa': 'g6', 'grupa_ile': 3},
+           {'cmd': 'rozpakuj', 'id': 'n2', 'archiwum': str(arch[2]), 'cel': str(f / 'c6'), 'grupa': 'g6', 'grupa_ile': 3})
+    assert s.koniec('n0')['anulowane'] and s.koniec('n1', 20)['ok'] and s.koniec('n2', 20)['ok']
+    s.zamknij()
+
+
+def test_brak_pamieci(f):
+    # mały budżet RAM: zadania czekają, ale wszystkie się kończą
+    d = dane(f / 'dane', 3)
+    s = Serwer(SZW_RAM_MB='300')
+    s.slij(*[{'cmd': 'spakuj', 'id': f'm{i}', 'wejscie': [str(d)], 'cel': str(f / f'm{i}.szw'), 'poziom': [7, 9, 10][i]} for i in range(3)])
+    for i in range(3):
+        assert s.koniec(f'm{i}', 280)['ok']
+    s.zamknij()
+
+
+def test_harmonogram_windows(f):
+    # prawdziwe zadanie w Harmonogramie Windows, w osobnym folderze zadań; na końcu nic nie zostaje
+    folder = f'SzyfroWizer_test_{os.getpid()}'
+    prog, kopie, d = f / 'program', f / 'kopie', dane(f / 'dane')
+    prog.mkdir(); kopie.mkdir()
+    exe = prog / 'szw.exe'
+    shutil.copy2(SZW, exe)
+    okno = Path(SZW).with_name('SzyfroWizer.exe')  # w gotowym programie Windows uruchamia plik okna
+    if okno.is_file():
+        shutil.copy2(okno, prog)
+        shutil.copy2(okno.with_name('WebView2Loader.dll'), prog)
+    (prog / 'harmonogram.json').write_text(json.dumps({'folder_zadan': folder, 'wpisy': []}), encoding='utf-8')
+    sch = lambda *a: subprocess.run(['schtasks', *a], capture_output=True, creationflags=UKRYTE)
+
+    def h(cmd, ok=True, **p):
+        s = Serwer(exe=exe)
+        w = s.zrob('h', cmd, **p)
+        s.zamknij()
+        assert w['ok'] == ok, w
+        return w.get('wynik') if ok else w['blad']
+
+    def czekaj(ile, t):
+        kon = time.time() + t
+        while time.time() < kon:
+            x = h('harmonogram_lista')['wpisy'][0]
+            if len(x['historia']) >= ile:
+                return x['historia'][-1]
+            time.sleep(1)
+        raise AssertionError('zadanie Windows nie zadziałało w czasie: ' + sch('/Query', '/TN', zad, '/V', '/FO', 'LIST').stdout.decode('cp852', 'replace'))
+
+    haslo = 'Tajne-harm-żółć-7391'
+    zad = None
+    try:
+        g = time.strftime('%H:%M', time.localtime(time.time() + (60 if time.localtime().tm_sec < 45 else 120)))
+        wpis = {'nazwa': 'Test & <kopia>', 'wejscie': [str(d)], 'cel': str(kopie), 'plik': 'dane.szw', 'kiedy': {'co': 'codziennie', 'godzina': g},
+                'ustawienia': {'poziom': 3, 'szyfr': 'xchacha20', 'sila': 0}}
+        w = h('harmonogram_zapisz', wpis=wpis, haslo=haslo)
+        zad = f"\\{folder}\\{w['id']}"
+        assert w['ma_haslo'] and w['w_systemie'] and 'sekret' not in w and w['nastepny'][11:16] == g, w
+        assert sch('/Query', '/TN', zad).returncode == 0
+        x = sch('/Query', '/TN', zad, '/XML').stdout
+        assert (b'SzyfroWizer.exe</Command>' in x) == okno.is_file()
+        # 1. sam termin, bez pomocy
+        o = czekaj(1, 200)
+        assert o['stan'] == 'ok', o
+        a = kopie / 'dane.szw'
+        szw('rozpakuj', a, f / 'w1', '--haslo', haslo)
+        assert odcisk(f / 'w1/dane') == odcisk(d)
+        # 2. zmiana danych, drugie uruchomienie nadpisuje to samo archiwum
+        (d / 'nowy.txt').write_text('po zmianie', encoding='utf-8')
+        assert sch('/Run', '/TN', zad).returncode == 0
+        assert czekaj(2, 60)['stan'] == 'ok'
+        szw('rozpakuj', a, f / 'w2', '--haslo', haslo)
+        assert odcisk(f / 'w2/dane') == odcisk(d) and [x.name for x in kopie.iterdir()] == ['dane.szw']
+        # 3. błąd: źródło zniknęło, stare archiwum bez zmian
+        przed = hashlib.sha256(a.read_bytes()).hexdigest()
+        d.rename(f / 'schowane')
+        assert sch('/Run', '/TN', zad).returncode == 0
+        o = czekaj(3, 60)
+        assert o['stan'] == 'blad' and o['opis'], o
+        assert hashlib.sha256(a.read_bytes()).hexdigest() == przed and [x.name for x in kopie.iterdir()] == ['dane.szw']
+        (f / 'schowane').rename(d)
+        # 4. plik zablokowany przez inny program: niepełna kopia nie zastępuje pełnej
+        import ctypes
+        k = ctypes.WinDLL('kernel32')
+        k.CreateFileW.restype = ctypes.c_void_p
+        u = k.CreateFileW(str(d / 'nowy.txt'), 0x80000000, 0, None, 3, 0, None)
+        try:
+            o = h('harmonogram_uruchom', hid=w['id'])
+        finally:
+            k.CloseHandle(ctypes.c_void_p(u))
+        assert o['stan'] == 'niepelne' and hashlib.sha256(a.read_bytes()).hexdigest() == przed, o
+        assert (kopie / 'dane (niepełne).szw').is_file()
+        # 5. zmiana bez hasła, trzymanie 2 ostatnich, wyłączenie
+        x = h('harmonogram_zapisz', wpis={**wpis, 'id': w['id'], 'zostaw': 2, 'plik': 'seria.szw'}, zachowaj_haslo=True)
+        assert x['ma_haslo'] and len(x['historia']) == 4
+        assert h('harmonogram_uruchom', hid=w['id'])['stan'] == 'ok'
+        seria = [p for p in kopie.iterdir() if p.name.startswith('seria ')]
+        assert len(seria) == 1
+        szw('sprawdz', seria[0], '--haslo', haslo)
+        assert h('harmonogram_wlacz', hid=w['id'], wlacz=False)['nastepny'] is None
+        # 6. hasła nie ma jawnie w żadnym pliku ani w zadaniu Windows
+        opis = sch('/Query', '/TN', zad, '/XML').stdout
+        for b in [opis] + [p.read_bytes() for p in prog.iterdir() if p.suffix != '.exe']:
+            assert haslo.encode('utf-8') not in b and haslo.encode('utf-16-le') not in b and b'Tajne-harm' not in b
+        # 7. usunięcie: zadania nie ma, archiwa zostają
+        h('harmonogram_usun', hid=w['id'])
+        assert sch('/Query', '/TN', zad).returncode != 0 and h('harmonogram_lista')['wpisy'] == [] and a.is_file()
+        h('harmonogram_zapisz', ok=False, wpis={**wpis, 'cel': str(d / 'pod folder')})
+    finally:
+        if zad:
+            sch('/Delete', '/TN', zad, '/F')
+        import ctypes  # pusty folder zadań usuwa tylko usługa harmonogramu
+        subprocess.run(['powershell', '-NoProfile', '-Command', f"$s=New-Object -ComObject Schedule.Service;$s.Connect();$s.GetFolder('\\').DeleteFolder('{folder}',0)"], capture_output=True, creationflags=UKRYTE)
+
+
+if __name__ == '__main__':
+    zle = 0
+    for n, t in list(globals().items()):
+        if n.startswith('test_') and (not ARG or n in ARG):
+            f = BAZA / n
+            f.mkdir(parents=True)
+            t0 = time.time()
+            try:
+                t(f)
+                print(f'PASS {n} ({time.time() - t0:.1f} s)', flush=True)
+                shutil.rmtree(f, ignore_errors=True)
+            except Exception:
+                zle += 1
+                print(f'FAIL {n} (pliki: {f})\n{traceback.format_exc()[-1800:]}', flush=True)
+    sys.exit(1 if zle else 0)

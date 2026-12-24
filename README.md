@@ -1,0 +1,157 @@
+<p align="center"><img src="obrazy/ikona.png" width="112" alt="Ikona SzyfroWizera"></p>
+<h1 align="center">SzyfroWizer</h1>
+<p align="center">Pakuje, szyfruje i pilnuje kopii Twoich plików. Program dla Windows, po polsku.</p>
+<p align="center"><a href="../../releases/latest"><b>Pobierz najnowszą wersję</b></a></p>
+
+![Zadania w toku i wskaźnik obciążenia](obrazy/zadania.png)
+
+SzyfroWizer to archiwizer w stylu 7-Zipa, który oprócz pakowania porządnie szyfruje, potrafi naprawić uszkodzone archiwum i sam robi kopie według harmonogramu. Działa w całości na Twoim komputerze: bez konta, bez chmury i bez reklam.
+
+## Co potrafi
+
+**Pakowanie.** 13 poziomów, od „bez kompresji” do „ekstremalny”. Program wykrywa powtarzające się pliki i zagląda do środka JPG, PNG, DOCX czy PDF, żeby zmniejszyć także to, co zwykle uchodzi za już spakowane.
+
+**Szyfrowanie.** 11 szyfrów, m.in. XChaCha20-Poly1305, AES-256-GCM, AEGIS-256 i Serpent, pojedynczo albo w kaskadzie. Archiwum zamykasz hasłem, dodatkowym plikiem-kluczem lub kluczem publicznym. Nazwy plików też są ukryte.
+
+**Naprawa.** Do archiwum można dołożyć dane naprawcze (3, 10 lub 25%). Gdy dysk lub pendrive uszkodzi część pliku, program odtworzy ją z zapasu.
+
+**Automatyczne kopie.** Codziennie, co tydzień albo co miesiąc, także przy zamkniętym oknie. Nowe archiwum zastępuje stare dopiero wtedy, gdy przejdzie test odczytu. Może też trzymać kilka ostatnich wersji.
+
+**Wiele archiwów naraz.** Upuść na okno kilka archiwów, a program sam sprawdzi, czy szybciej będzie równolegle, czy po kolei. Na koniec może przenieść je do Kosza, ale tylko po pełnym rozpakowaniu ze zgodnymi sumami kontrolnymi.
+
+**Spokój dla komputera.** Regulator pilnuje procesora i pamięci. Gdy uruchomisz coś innego, SzyfroWizer zwalnia.
+
+| Format | Tworzenie | Rozpakowanie |
+|---|:---:|:---:|
+| SZW (własny, wszystkie funkcje) | ✔ | ✔ |
+| ZIP, 7z | ✔ | ✔ |
+| TAR, GZ, XZ, ZST | ✔ | ✔ |
+| RAR | – | ✔ |
+
+Archiwum `.szw` otworzy tylko SzyfroWizer. Do wysłania komuś innemu wybierz ZIP albo 7z.
+
+## Poznaj Paczka
+
+![Pięć biegów Paczka](obrazy/paczek.png)
+
+Paczek pokazuje, ile mocy program właśnie dostaje: drzemka, ślimak, spacer, sprint i rakieta. Obok zawsze jest powód, na przykład „przeglądarka używa procesora”.
+
+## Jak wygląda
+
+| Wybór poziomu z prognozą | Szyfrowanie |
+|---|---|
+| ![Okno kompresji](obrazy/kompresja.png) | ![Okno szyfrowania](obrazy/szyfrowanie.png) |
+| **Automatyczna archiwizacja** | **Motyw ciemny** |
+| ![Harmonogram](obrazy/harmonogram.png) | ![Motyw ciemny](obrazy/ciemny.png) |
+
+Zrzuty pokazują interfejs z przykładowymi danymi.
+
+## Instalacja
+
+1. Pobierz `SzyfroWizer_0.01.zip` z [wydań](../../releases/latest).
+2. Rozpakuj cały folder w miejsce, w którym możesz zapisywać, na przykład `D:\SzyfroWizer`.
+3. Uruchom `SzyfroWizer.exe`.
+
+Potrzebny jest 64-bitowy Windows 10 lub 11 ze składnikiem Microsoft Edge WebView2 (w Windows 11 jest od razu). Program nie ma płatnego certyfikatu wydawcy, więc przy pierwszym uruchomieniu Windows może pokazać ostrzeżenie SmartScreen. Czy paczka jest oryginalna, sprawdzisz [podpisem](#podpis-paczki).
+
+Po przeniesieniu folderu programu w inne miejsce zadania harmonogramu trzeba wyłączyć i włączyć ponownie.
+
+## Podpis paczki
+
+Każde wydanie jest podpisane kluczem Ed25519 autora. Obok paczki leży `SzyfroWizer_podpis.txt`: wersja, adres wydań, suma SHA-256 i podpis. Klucz publiczny:
+
+```text
+nTX0iWYyMRj+GNrhadB+L5FgKtO6PBmP0bq6WKvO4SY=
+```
+
+Najprostsza kontrola to porównanie sumy z trzecim wierszem tego pliku (PowerShell):
+
+```powershell
+Get-FileHash SzyfroWizer_0.01.zip -Algorithm SHA256
+```
+
+Pełne sprawdzenie podpisu (Python z biblioteką `cryptography`, oba pliki w jednym folderze):
+
+```python
+import base64, hashlib
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+klucz = "nTX0iWYyMRj+GNrhadB+L5FgKtO6PBmP0bq6WKvO4SY="
+wersja, _, suma, podpis = open("SzyfroWizer_podpis.txt", encoding="utf-8").read().split()
+sha = hashlib.sha256(open("SzyfroWizer_0.01.zip", "rb").read()).hexdigest()
+assert suma == "sha256:" + sha, "inna suma"
+Ed25519PublicKey.from_public_bytes(base64.b64decode(klucz)).verify(
+    base64.b64decode(podpis.removeprefix("ed25519:")), f"SzyfroWizer|{wersja}|{sha}".encode())
+print("Podpis prawidłowy")
+```
+
+## Wyniki
+
+Zmierzone na wersji 0.01, procesor Ryzen 5 220, bez danych naprawczych:
+
+| Dane | 7z -mx9 | Poziom 10 | Poziom 12 | Szybkość poziomu 12 |
+|---|---:|---:|---:|---:|
+| Tekst, 27,1 MB | 3,91 MB | 3,34 MB | **3,26 MB** | 1,2 MB/s |
+| Kod źródłowy, 48,0 MB | 5,13 MB | 4,70 MB | **4,54 MB** | 1,1 MB/s |
+| Programy, 42,7 MB | 8,68 MB | 8,93 MB | **8,44 MB** | 0,7 MB/s |
+| Mieszane, 51,0 MB | 11,97 MB | 11,49 MB | **10,99 MB** | 0,8 MB/s |
+
+Poziomy 10–12 są powolne także przy rozpakowywaniu i sięgają po 1–2 GB pamięci. Do codziennej pracy lepsze są poziomy 3–6. Na tekście, kodzie i programach poziomy 6 i 9 dają pliki o 1–8% większe niż 7z -mx9. Z RAR-em program nie był porównywany.
+
+## Zanim zaczniesz
+
+To pierwsza wersja, więc ważne pliki trzymaj też poza archiwum.
+
+- **Prognoza czasu i rozmiaru jest jeszcze niedokładna.** W pomiarach trafiała w podany przedział w około 40% prób.
+- **Zapomnianego hasła nie da się odzyskać.** Nie ma tylnej furtki.
+- Szyfry pochodzą ze sprawdzonych bibliotek, ale całość nie przeszła niezależnego audytu bezpieczeństwa.
+- Twofish, także w potrójnej kaskadzie, jest wielokrotnie wolniejszy od pozostałych szyfrów.
+
+## Wiersz poleceń
+
+`szw.exe` robi to samo bez okna:
+
+```text
+szw spakuj kopia.szw D:\Dokumenty --poziom 6 --szyfr xchacha20 --haslo -
+szw rozpakuj kopia.szw D:\Odzyskane
+szw sprawdz kopia.szw
+szw napraw uszkodzona.szw naprawiona.szw
+```
+
+`--haslo -` pyta o hasło, zamiast zostawiać je w historii poleceń. Pełna lista: `szw --help`.
+
+## Budowanie ze źródeł
+
+Potrzebny jest Rust z zestawem `x86_64-pc-windows-gnu` i MinGW-w64 (GCC).
+
+```text
+cargo build --release -p szw
+cd okno\src-tauri
+cargo build --release
+```
+
+Skopiuj `szw.exe` obok `SzyfroWizer.exe` i `WebView2Loader.dll`. Testy silnika: `cargo test --release`. Porównania z 7-Zipem szukają go w `C:\Program Files\7-Zip`; inne miejsce poda zmienna `SZW_7ZIP`, a gdy programu nie ma, testy je pomijają.
+
+| Folder | Co zawiera |
+|---|---|
+| `rdzen` | format SZW, pakowanie, naprawa, prognoza |
+| `cm` | kompresor poziomów 10–12 |
+| `szyfry` | szyfry, klucze i hasła |
+| `obce` | ZIP, 7z, TAR, RAR i pozostałe formaty |
+| `regulator` | podział procesora i pamięci |
+| `harmonogram` | zadania w Harmonogramie Windows |
+| `skojarzenia` | wpisy w Eksploratorze |
+| `cli` | `szw.exe`: wiersz poleceń i silnik okna |
+| `okno` | okno programu (Tauri 2, HTML, CSS, JavaScript) |
+
+## Licencje
+
+Kod SzyfroWizera nie ma jeszcze wybranej licencji. Możesz go czytać i używać gotowego programu; w sprawie innego wykorzystania napisz w [Issues](../../issues).
+
+Użyte biblioteki zachowują własne licencje, zebrane w [LICENCJE_BIBLIOTEK.txt](LICENCJE_BIBLIOTEK.txt). Biblioteka `cabac` jest na licencji LGPL-3.0: możesz podmienić ją na zmienioną wersję i zbudować program z tych źródeł. Rozpakowywanie RAR korzysta z kodu UnRAR, którego nie wolno użyć do odtworzenia kompresora RAR ([warunki](LICENCJA_UnRAR.txt)).
+
+Program powstał z pomocą Claude (Anthropic).
+
+---
+
+**In English:** SzyfroWizer is a Windows archiver with a Polish interface: strong compression, authenticated encryption, repairable archives and scheduled backups. It creates SZW, ZIP, 7z and TAR archives and extracts RAR as well. Version 0.01 is an early release.

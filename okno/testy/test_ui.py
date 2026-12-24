@@ -1,0 +1,724 @@
+"""Testy interfejsu na atrapie silnika: Edge bez okna (headless), z tym samym CSP co w Tauri.
+Użycie: py -3.12 test_ui.py [--zrzuty FOLDER] [-k fragment_nazwy]
+"""
+import functools, http.server, json, pathlib, re, sys, threading, time, traceback
+from playwright.sync_api import sync_playwright
+
+TU = pathlib.Path(__file__).resolve().parent
+UI = TU.parent / "ui"
+CSP = "; ".join(f"{k} {v}" for k, v in json.loads((TU.parent / "src-tauri/tauri.conf.json").read_text("utf-8"))["app"]["security"]["csp"].items())
+ZRZUTY = pathlib.Path(sys.argv[sys.argv.index("--zrzuty") + 1]) if "--zrzuty" in sys.argv else None
+FILTR = sys.argv[sys.argv.index("-k") + 1] if "-k" in sys.argv else ""
+
+
+class Serwer(http.server.SimpleHTTPRequestHandler):
+    extensions_map = {**http.server.SimpleHTTPRequestHandler.extensions_map, ".js": "text/javascript"}
+    def end_headers(self):
+        self.send_header("Content-Security-Policy", CSP)
+        self.send_header("Cache-Control", "no-store")
+        super().end_headers()
+    def log_message(self, *a):
+        pass
+
+
+TESTY = []
+def test(f):
+    TESTY.append(f)
+    return f
+
+
+class Strona:
+    """Strona z atrapą i skrótami; zbiera błędy konsoli i naruszenia CSP."""
+    def __init__(self, przegladarka, adres, **kontekst):
+        self.k = przegladarka.new_context(viewport={"width": 1240, "height": 780}, locale="pl-PL", **kontekst)
+        self.p = self.k.new_page()
+        self.bledy = []
+        self.p.on("console", lambda m: m.type in ("error", "warning") and self.bledy.append(m.text))
+        self.p.on("pageerror", lambda e: self.bledy.append(str(e)))
+        self.p.goto(adres)
+        self.czekaj("!!window.Atrapa && document.querySelectorAll('.wiersz:not([hidden])').length > 0")
+    def folder(self, *kroki):
+        for n in kroki:
+            self.wiersz(n).dblclick()
+            self.czekaj("n => [...document.querySelectorAll('#okruszki li:last-child')].some(x => x.textContent.includes(n))", arg=n.split(" (")[0].replace("Dane", "D:"))
+    def wiersz(self, n):
+        return self.p.locator(".wiersz:visible", has=self.p.locator(".nazwa span", has_text=re.compile("^" + re.escape(n))))
+    def polecenia(self, cmd):
+        return self.p.evaluate("c => Atrapa.polecenia.filter(x => x.cmd === c)", cmd)
+    def upusc(self, *p):
+        self.p.evaluate("p => Atrapa.upusc(p)", list(p))
+    def dialog(self):
+        return self.p.locator("dialog[open]").last
+    def zrzut(self, n):
+        if ZRZUTY:
+            ZRZUTY.mkdir(parents=True, exist_ok=True)
+            self.p.wait_for_timeout(250)
+            self.p.screenshot(path=str(ZRZUTY / f"{n}.png"))
+    def czekaj(self, js, arg=None, ms=8000):
+        # wait_for_function używa eval, którego CSP słusznie zabrania
+        koniec = time.time() + ms / 1000
+        while not self.p.evaluate(js, arg):
+            assert time.time() < koniec, "nie doczekałam się: " + js
+            self.p.wait_for_timeout(20)
+
+
+@test
+def nazwy_jako_tekst(s):
+    """Złośliwa nazwa pliku jest zwykłym tekstem, na dysku i w archiwum."""
+    s.folder("Dane (D:)", "Projekty")
+    s.zrzut("01_lista")
+    assert s.p.locator("text=<img src=x onerror=alert(1)>.txt").count() == 1
+    assert s.p.evaluate("document.querySelectorAll('.tresc img, .tresc b').length") == 0
+    s.wiersz("kopia.szw").dblclick()
+    s.p.locator("text=<b>gruby.txt").wait_for()
+    assert s.p.evaluate("document.querySelectorAll('.tresc b').length") == 0
+
+
+@test
+def sortowanie_i_klawiatura(s):
+    s.folder("Dane (D:)", "Projekty")
+    nazwy = lambda: s.p.evaluate("[...document.querySelectorAll('.wiersz:not([hidden])')].sort((a,b)=>a.ariaRowIndex-b.ariaRowIndex).map(x=>x.querySelector('.nazwa span').textContent)")
+    n = nazwy()
+    assert n[:2] == ["Strona", "Umowy"] and n.index("raport 2.pdf") < n.index("raport 10.pdf"), n
+    s.p.get_by_role("button", name="Rozmiar").click()
+    assert nazwy()[2] == "nagranie.wav", nazwy()
+    s.p.get_by_role("button", name="Nazwa", exact=True).click()
+    s.p.locator("#lista").focus()
+    s.p.keyboard.press("Home")
+    s.p.keyboard.press("Shift+ArrowDown")
+    assert "Zaznaczono 2 pozycje" in s.p.inner_text("#stan")
+    s.p.keyboard.press("Control+a")
+    assert "Zaznaczono 10 pozycji" in s.p.inner_text("#stan"), s.p.inner_text("#stan")
+    s.p.keyboard.type("umo")
+    s.p.keyboard.press("Enter")
+    s.czekaj("document.querySelector('#okruszki li:last-child').textContent === 'Umowy'")
+    s.p.keyboard.press("Backspace")
+    s.czekaj("document.querySelector('.wiersz[aria-selected=true] .nazwa span')?.textContent === 'Umowy'")
+    s.p.keyboard.press("Alt+ArrowLeft")
+    s.czekaj("document.querySelector('#okruszki li:last-child').textContent === 'Umowy'")
+    s.p.keyboard.press("Control+l")
+    s.p.keyboard.type("D:\\Archiwa")
+    s.p.keyboard.press("Enter")
+    s.czekaj("document.querySelector('#okruszki li:last-child').textContent === 'Archiwa'")
+
+
+@test
+def sto_tysiecy_plikow(s):
+    s.folder("Dane (D:)")
+    t = time.time()
+    s.folder("Wielki folder")
+    s.czekaj("document.querySelector('#stan').textContent.replace(/\\s/g,'').includes('100000pozycji')")
+    otwarcie = time.time() - t
+    assert s.p.evaluate("document.querySelectorAll('.wiersz').length") < 90
+    m = s.p.evaluate("""async () => {
+      const l = document.getElementById('lista'), k = [];
+      let t = performance.now();
+      for (let i = 0; i < 90; i++) { l.scrollTop = (l.scrollHeight - l.clientHeight) * i / 89; await new Promise(requestAnimationFrame); const n = performance.now(); k.push(n - t); t = n; }
+      await new Promise(requestAnimationFrame); await new Promise(requestAnimationFrame);
+      const w = [...document.querySelectorAll('.wiersz:not([hidden])')].map(x => +x.ariaRowIndex);
+      k.sort((a, b) => a - b);
+      return { p95: k[85], max: k[89], ostatni: Math.max(...w), wysokosc: l.scrollHeight };
+    }""")
+    t = time.time()
+    s.p.get_by_role("button", name="Rozmiar").click()
+    sort = time.time() - t
+    t = time.time()
+    s.p.fill("#szukaj", "99999")
+    s.czekaj("document.querySelectorAll('.wiersz:not([hidden])').length === 1")
+    szuk = time.time() - t
+    print(f"    otwarcie {otwarcie:.2f} s, klatka p95 {m['p95']:.0f} ms, max {m['max']:.0f} ms, sortowanie {sort:.2f} s, filtr {szuk:.2f} s")
+    assert m["ostatni"] == 100001 and m["p95"] < 40 and otwarcie < 2.5 and sort < 1.5, m
+
+
+@test
+def archiwum_jak_folder(s):
+    s.folder("Dane (D:)", "Archiwa")
+    s.wiersz("tajne.szw").dblclick()
+    d = s.dialog()
+    d.get_by_label("Hasło", exact=True).fill("zle")
+    d.get_by_role("button", name="Otwórz").click()
+    s.p.get_by_text("To hasło nie pasuje.").wait_for()
+    s.zrzut("02_haslo")
+    s.dialog().get_by_label("Hasło", exact=True).fill("tajne123")
+    s.p.keyboard.press("Enter")
+    s.wiersz("dokumenty").wait_for()
+    s.wiersz("dokumenty").dblclick()
+    s.wiersz("2024").click()
+    s.zrzut("03_wnetrze")
+    s.p.click("[data-akcja=rozpakuj]")
+    d = s.dialog()
+    assert d.get_by_text("Czy po rozpakowaniu usunąć").count() == 0
+    d.get_by_role("button", name="Rozpakuj", exact=True).click()
+    r = s.polecenia("rozpakuj")[-1]
+    assert sorted(r["wybrane"]) == ["dokumenty/2024/faktura 1.pdf", "dokumenty/2024/faktura 2.pdf"], r
+    assert r["haslo"] == "tajne123" and r["po_sukcesie"] == "zostaw" and r["cel"] == "D:\\Archiwa\\tajne"
+
+
+@test
+def upuszczenie_kilku_archiwow(s):
+    """Kilka archiwów, równolegle / po kolei, pytanie o usunięcie."""
+    a = ["D:\\Archiwa\\faktury 2024.zip", "D:\\Archiwa\\projekt.7z", "D:\\Archiwa\\serwer.tar.gz"]
+    s.p.evaluate("p => Atrapa.nad(p)", a)
+    assert "Rozpakuj 3 archiwa" in s.p.inner_text("#upuszczanie")
+    s.zrzut("04_upuszczanie")
+    s.upusc(*a)
+    s.p.get_by_role("heading", name="Rozpakuj 3 archiwa").wait_for()
+    d = s.dialog()
+    assert d.get_by_text("Czy po rozpakowaniu usunąć archiwa?").count() == 1
+    assert d.get_by_label("Nie, zostaw je").is_checked()
+    s.zrzut("05_rozpakuj_wiele")
+    s.upusc("D:\\Archiwa\\kopia domowa.szw")
+    s.p.get_by_role("heading", name="Rozpakuj 4 archiwa").wait_for()
+    d.get_by_label("Usuń z listy: kopia domowa.szw").click()
+    assert d.get_by_role("radio", name="Równolegle").count() == 0   # wybiera silnik, nie użytkownik
+    s.p.evaluate("Atrapa.naraz = 1")
+    d.get_by_label(re.compile("^Tak, przenieś do Kosza")).check()
+    d.get_by_role("button", name="Rozpakuj", exact=True).click()
+    r = s.polecenia("rozpakuj")
+    assert [x["archiwum"] for x in r] == a and len({x["id"] for x in r}) == 3
+    assert all(x["po_sukcesie"] == "kosz" and x["grupa"] == r[0]["grupa"] and x["grupa_ile"] == 3 and x["wybrane"] is None for x in r)
+    assert [x["cel"] for x in r] == ["D:\\Archiwa\\faktury 2024", "D:\\Archiwa\\projekt", "D:\\Archiwa\\serwer"]
+    s.p.get_by_text("Czeka na poprzednie archiwum").first.wait_for()
+    assert "3 archiwa jedno po drugim, ok. 40 s (równolegle ok. 95 s): każde archiwum samo" in s.p.inner_text("#grupy"), s.p.inner_text("#grupy")
+    s.zrzut("06_zadania_po_kolei")
+    s.p.evaluate("Atrapa.predkosc = 5000")
+    s.czekaj("document.querySelectorAll('#zakonczone .karta').length === 3")
+    assert s.p.get_by_text("Archiwum przeniesione do Kosza.").count() == 3
+    # wybór usuwania nie jest pamiętany
+    s.upusc("D:\\Archiwa\\kopia domowa.szw", "D:\\Archiwa\\stare zdjęcia.rar")
+    s.p.get_by_role("heading", name="Rozpakuj 2 archiwa").wait_for()
+    assert s.dialog().get_by_label("Nie, zostaw je").is_checked()
+    assert s.p.locator("#grupy p").count() == 0
+
+
+@test
+def upuszczenie_mieszanki(s):
+    s.upusc("D:\\Archiwa\\projekt.7z", "D:\\notatki.txt")
+    s.p.get_by_role("heading", name="Co zrobić z upuszczonymi plikami?").wait_for()
+    s.zrzut("07_mieszanka")
+    s.dialog().get_by_role("button", name="Spakuj wszystko razem").click()
+    s.p.get_by_role("heading", name="Spakuj: 2 pozycje").wait_for()
+    s.p.keyboard.press("Escape")
+    s.upusc("D:\\notatki.txt")
+    s.p.get_by_role("heading", name="Spakuj: notatki.txt").wait_for()
+
+
+@test
+def pakowanie_prognoza_i_tryb_odwrotny(s):
+    s.folder("Dane (D:)", "Projekty")
+    s.wiersz("nagranie.wav").click()
+    s.p.click("[data-akcja=spakuj]")
+    d = s.dialog()
+    d.locator(".prognoza tbody tr").nth(12).wait_for()
+    s.zrzut("08_kompresja")
+    d.locator("input[type=range]").focus()
+    s.p.keyboard.press("ArrowRight")
+    assert "Poziom 7" in d.inner_text()
+    d.get_by_text("Mam tyle czasu").click()
+    d.get_by_label("Granica").fill("1")
+    s.p.get_by_text("Wybrany poziom").wait_for()
+    p = s.p.evaluate("+document.querySelector('.suwak').value")
+    assert p == 7, p   # 640 MB: poziom 7 najwyżej ok. 59 s, poziom 8 już ponad minutę
+    s.zrzut("09_mam_czas")
+    d.get_by_label("Granica").fill("0.1")
+    assert "Za mało czasu" not in d.inner_text()
+    d.get_by_text("Ma się zmieścić w").click()
+    d.get_by_label("Jednostka").select_option("1048576")
+    d.get_by_label("Granica").fill("300")
+    p = s.p.evaluate("+document.querySelector('.suwak').value")
+    assert p == 7, p   # najszybszy poziom z górną granicą poniżej 300 MB
+    d.get_by_label("Granica").fill("50")
+    assert "Nie zmieści się" in d.inner_text()
+    d.get_by_role("tab", name="Cel").click()
+    s.zrzut("10_cel")
+    d.get_by_role("button", name="Spakuj", exact=True).click()
+    c = s.polecenia("spakuj")[-1]
+    assert c["cel"] == "D:\\Projekty\\nagranie.szw" and c["poziom"] == 7 and c["szyfr"] == "" and c["naprawa"] == 3 and c["test_po"] is True, c
+    pola = "wejscie cel format poziom duplikaty wnetrze filtry naprawa szyfr kdf sila haslo plik_klucz klucze haslo_klucza ukryj_nazwy slownik_mb watki ram_mb test_po czesci_mb id cmd".split()
+    assert set(c) == set(pola), set(c) ^ set(pola)
+
+
+@test
+def szyfrowanie_i_tajnosc_hasel(s):
+    s.folder("Dane (D:)", "Projekty")
+    s.wiersz("plan pracy.docx").click()
+    s.p.click("[data-akcja=zaszyfruj]")
+    d = s.dialog()
+    s.zrzut("11_szyfrowanie")
+    d.get_by_label("Hasło", exact=True).fill("Kasia2024")
+    assert "Słabe" in d.locator(".sila").inner_text(), d.locator(".sila").inner_text()
+    d.get_by_label("Hasło", exact=True).fill("SEKRET-most w chmurach pije herbatę")
+    assert "Bardzo dobre" in d.locator(".sila").inner_text()
+    d.get_by_label("Powtórz hasło").fill("inne")
+    d.get_by_role("button", name="Zaszyfruj", exact=True).click()
+    d.get_by_text("Hasła się różnią").wait_for()
+    assert not s.polecenia("zaszyfruj")
+    d.get_by_label("Powtórz hasło").fill("SEKRET-most w chmurach pije herbatę")
+    d.get_by_text("Kaskada", exact=True).click()
+    d.get_by_text("Zaawansowane").last.click()
+    d.get_by_role("button", name="Dodaj warstwę").click()
+    s.zrzut("12_zaawansowane")
+    assert not re.search(r"\b(false|undefined|null|NaN)\b", d.inner_text()), d.inner_text()
+    d.get_by_role("button", name="Zapisz profil").click()
+    s.dialog().get_by_label("Nazwa profilu").fill("Sejf")
+    s.dialog().get_by_role("button", name="Zapisz", exact=True).click()
+    d = s.dialog()
+    d.get_by_role("button", name="Zaszyfruj", exact=True).click()
+    c = s.polecenia("zaszyfruj")[-1]
+    assert c["szyfr"] == "aes-gcm-256+xchacha20+serpent-256" and c["poziom"] == 0 and c["haslo"].startswith("SEKRET"), c
+    pamiec = s.p.evaluate("JSON.stringify(localStorage) + JSON.stringify(sessionStorage) + document.documentElement.outerHTML")
+    assert "Sejf" in pamiec and "SEKRET" not in pamiec
+    assert "SEKRET" not in s.p.evaluate("(async () => JSON.stringify((await import('./zadania.js')).wszystkieZadania().map(z => [z.cmd, z.uklad])))()")
+
+
+@test
+def zamykanie_kluczem(s):
+    s.folder("Dane (D:)", "Projekty")
+    s.wiersz("plan pracy.docx").click()
+    s.p.click("[data-akcja=zaszyfruj]")
+    d = s.dialog()
+    d.get_by_text("Kluczem", exact=True).click()
+    assert not d.get_by_label("Hasło", exact=True).is_visible()
+    d.get_by_role("button", name="Utwórz nową parę kluczy").click()
+    n = s.dialog()
+    n.get_by_label("Gdzie zapisać klucz prywatny").fill("E:\\Kopie\\ja.szwklucz")
+    n.get_by_role("button", name="Utwórz parę kluczy").click()
+    n.get_by_text("Potwierdź, że zrobisz kopię").wait_for()
+    n.get_by_label(re.compile("Rozumiem")).check()
+    s.zrzut("13_nowa_para")
+    n.get_by_role("button", name="Utwórz parę kluczy").click()
+    n.get_by_text("7F3A-91C2").wait_for()
+    n.get_by_role("button", name="Użyj tego klucza").click()
+    s.zrzut("14_kluczem")
+    s.dialog().get_by_role("button", name="Zaszyfruj", exact=True).click()
+    s.czekaj("Atrapa.polecenia.some(x => x.cmd === 'zaszyfruj')")
+    c = s.polecenia("zaszyfruj")[-1]
+    assert c["klucze"] == ["E:\\Kopie\\ja.szwklucz"] and c["haslo"] == "", c
+
+
+@test
+def formaty_obce(s):
+    s.folder("Dane (D:)", "Projekty")
+    s.wiersz("Umowy").click()
+    s.p.click("[data-akcja=spakuj]")
+    d = s.dialog()
+    d.get_by_role("tab", name="Cel").click()
+    d.get_by_label("Format").select_option("zip")
+    d.get_by_role("tab", name="Szyfrowanie").click()
+    d.get_by_text("AES-256, otworzy je każdy").click()
+    s.zrzut("15_zip")
+    d.get_by_label("Hasło", exact=True).fill("x1")
+    d.get_by_label("Powtórz hasło").fill("x1")
+    d.get_by_role("button", name="Spakuj", exact=True).click()
+    s.czekaj("Atrapa.polecenia.some(x => x.cmd === 'spakuj')")
+    c = s.polecenia("spakuj")[-1]
+    assert c["cel"].endswith("\\Umowy.zip") and c["format"] == "zip" and c["naprawa"] == 0 and c["haslo"] == "x1" and c["poziom"] <= 9, c
+
+
+@test
+def zadania_pauza_kolejnosc_anuluj(s):
+    s.p.evaluate("Atrapa.predkosc = 15")
+    s.upusc("D:\\Archiwa\\faktury 2024.zip", "D:\\Archiwa\\projekt.7z", "D:\\Archiwa\\serwer.tar.gz")
+    s.p.get_by_role("heading", name="Rozpakuj 3 archiwa").wait_for()
+    s.dialog().get_by_role("button", name="Rozpakuj", exact=True).click()
+    s.p.get_by_text("Zostało").first.wait_for()
+    s.p.wait_for_timeout(1500)
+    s.zrzut("16_zadania")
+    k = s.p.locator("#trwajace .karta")
+    k.nth(0).get_by_role("button", name="Pauza").click()
+    assert "Wstrzymane" in k.nth(0).inner_text()
+    k.nth(0).get_by_role("button", name="Wznów").click()
+    assert [x["cmd"] for x in s.p.evaluate("Atrapa.polecenia")][-2:] == ["pauza", "wznow"]
+    ids = [x["id"] for x in s.polecenia("rozpakuj")]
+    u, cel = k.nth(2).locator(".uchwyt").bounding_box(), k.nth(0).bounding_box()
+    s.p.mouse.move(u["x"] + 8, u["y"] + 12)
+    s.p.mouse.down()
+    s.p.mouse.move(u["x"] + 8, u["y"] - 60, steps=6)
+    s.p.mouse.move(u["x"] + 8, cel["y"] - 5, steps=12)
+    s.zrzut("17_przeciaganie")
+    s.p.mouse.up()
+    assert s.polecenia("kolejnosc")[-1]["ids"] == [ids[2], ids[0], ids[1]], s.polecenia("kolejnosc")
+    k.nth(0).locator(".uchwyt").focus()
+    s.p.keyboard.press("ArrowDown")
+    assert s.polecenia("kolejnosc")[-1]["ids"] == [ids[0], ids[2], ids[1]]
+    k.nth(1).get_by_role("button", name="Anuluj").click()
+    s.czekaj("document.querySelectorAll('#zakonczone .karta').length === 1")
+    assert "anulowane" in s.p.inner_text("#zakonczone")
+    assert s.p.evaluate("Atrapa.ile") == 2
+
+
+@test
+def haslo_dla_zadania_i_dla_reszty(s):
+    s.upusc("D:\\Archiwa\\tajne.szw", "D:\\Archiwa\\kopia domowa.szw")
+    s.p.get_by_role("heading", name="Rozpakuj 2 archiwa").wait_for()
+    s.dialog().get_by_role("button", name="Rozpakuj", exact=True).click()
+    s.p.get_by_role("heading", name="Podaj hasło").wait_for()
+    s.dialog().get_by_label("Hasło", exact=True).fill("tajne123")
+    s.p.keyboard.press("Enter")
+    s.czekaj("Atrapa.polecenia.filter(x => x.cmd === 'rozpakuj').length === 3")
+    r = s.polecenia("rozpakuj")
+    assert r[2]["haslo"] == "tajne123" and r[2]["id"] != r[0]["id"]
+
+
+@test
+def awaria_silnika(s):
+    s.p.evaluate("Atrapa.predkosc = 5")
+    s.upusc("D:\\Archiwa\\projekt.7z")
+    s.dialog().get_by_role("button", name="Rozpakuj", exact=True).click()
+    s.p.get_by_text("Zostało").first.wait_for()
+    s.p.evaluate("Atrapa.awaria()")
+    b = s.p.locator("#baner")
+    b.get_by_role("button", name="Uruchom ponownie").wait_for()   # padł od razu po starcie: bez pętli wznowień
+    assert "kod 101" in b.inner_text() and "Silnik przerwał pracę" in s.p.inner_text("#zakonczone")
+    s.zrzut("18_awaria")
+    b.get_by_role("button", name="Uruchom ponownie").click()
+    s.p.get_by_role("button", name="Ponów").click()
+    s.dialog().get_by_role("button", name="Rozpakuj", exact=True).click()
+    s.p.locator("#trwajace").get_by_text("Zostało").first.wait_for()
+    s.p.wait_for_timeout(5200)
+    s.p.evaluate("Atrapa.awaria()")
+    s.p.get_by_text("został uruchomiony ponownie").wait_for()
+
+
+@test
+def sprawdz_i_napraw(s):
+    s.p.evaluate("Atrapa.predkosc = 5000")
+    s.folder("Dane (D:)", "Archiwa")
+    s.wiersz("uszkodzone.szw").click()
+    s.p.click("[data-akcja=sprawdz]")
+    s.p.get_by_role("button", name="Napraw", exact=True).wait_for()
+    s.zrzut("19_uszkodzone")
+    s.p.evaluate("Atrapa.wybierz(['D:\\\\Archiwa\\\\uszkodzone (naprawione).szw'])")
+    s.p.get_by_role("button", name="Napraw", exact=True).click()
+    s.p.get_by_text("Naprawione archiwum zapisane").wait_for()
+
+
+@test
+def wywolania_z_eksploratora(s):
+    s.p.evaluate("Atrapa.akcja('rozpakuj', ['D:\\\\Archiwa\\\\projekt.7z']); Atrapa.akcja('rozpakuj', ['D:\\\\Archiwa\\\\faktury 2024.zip'])")
+    s.p.get_by_role("heading", name="Rozpakuj 2 archiwa").wait_for()
+    s.p.keyboard.press("Escape")
+    s.p.evaluate("Atrapa.akcja('rozpakuj-tutaj', ['D:\\\\Archiwa\\\\projekt.7z'])")
+    s.czekaj("Atrapa.polecenia.some(x => x.cmd === 'rozpakuj')")
+    r = s.polecenia("rozpakuj")[-1]
+    assert r["cel"] == "D:\\Archiwa" and r["kolizja"] == "nazwa" and r["po_sukcesie"] == "zostaw"
+    s.p.evaluate("Atrapa.akcja('', ['D:\\\\Projekty\\\\kopia.szw'])")
+    s.czekaj("document.querySelector('#okruszki li:last-child').textContent === 'kopia.szw'")
+
+
+@test
+def zamykanie_okna(s):
+    s.p.evaluate("Atrapa.emituj('zamykanie')")
+    s.czekaj("Atrapa.zamkniete === true")
+    s.p.evaluate("Atrapa.zamkniete = false; Atrapa.predkosc = 5")
+    s.upusc("D:\\Archiwa\\projekt.7z")
+    s.dialog().get_by_role("button", name="Rozpakuj", exact=True).click()
+    s.p.evaluate("Atrapa.emituj('zamykanie')")
+    s.p.get_by_role("heading", name="Zadania jeszcze trwają").wait_for()
+    assert not s.p.evaluate("Atrapa.zamkniete")
+    s.dialog().get_by_role("button", name="Dokończ w tle").click()
+    s.czekaj("Atrapa.zamkniete === true")
+    assert not s.polecenia("anuluj")
+
+
+@test
+def drzewo_i_klucze(s):
+    d = s.p.get_by_role("tree", name="Foldery")
+    d.get_by_text("Dane (D:)").dblclick()
+    d.get_by_text("Projekty").click()
+    s.czekaj("document.querySelector('#okruszki li:last-child').textContent === 'Projekty'")
+    s.folder("kopia.szw")
+    s.p.click("[data-akcja=klucze]")
+    s.p.get_by_text("nie jest zaszyfrowane").wait_for()
+    s.dialog().get_by_label("Archiwum").fill("D:\\Archiwa\\tajne.szw")
+    s.p.get_by_text("Klucz 7F3A-91C2-0B4E").wait_for()
+    s.zrzut("20_zamki")
+    s.p.keyboard.press("Escape")
+    s.p.click("[data-akcja=program]")
+    s.p.get_by_text("teraz: Eksplorator Windows").wait_for()
+    s.zrzut("21_program")
+
+
+@test
+def przeciaganie_na_zewnatrz(s):
+    s.folder("Dane (D:)", "Projekty")
+    s.wiersz("raport 2.pdf").click()
+    s.wiersz("raport 10.pdf").click(modifiers=["Control"])
+    b = s.wiersz("raport 2.pdf").bounding_box()
+    s.p.mouse.move(b["x"] + 60, b["y"] + 12)
+    s.p.mouse.down()
+    s.p.mouse.move(b["x"] + 100, b["y"] + 60, steps=5)
+    s.p.mouse.up()
+    assert s.p.evaluate("Atrapa.przeciagniete") == [["D:\\Projekty\\raport 2.pdf", "D:\\Projekty\\raport 10.pdf"]]
+
+
+@test
+def animacje_stoja_gdy_zasloniete(s):
+    s.p.evaluate("Atrapa.bieg = 3")
+    s.czekaj("document.querySelector('#bieg-nazwa').textContent === 'Sprint'")
+    ile = "document.getAnimations().filter(a => a.playState === 'running').length"
+    assert s.p.evaluate(ile) > 0
+    s.p.evaluate("Atrapa.emituj('widocznosc', false)")
+    s.p.wait_for_timeout(600)
+    assert s.p.evaluate(ile) == 0, s.p.evaluate(ile)
+    s.p.evaluate("Atrapa.emituj('widocznosc', true)")
+    s.p.wait_for_timeout(100)
+    assert s.p.evaluate(ile) > 0
+
+
+@test
+def anulowanie_zadania_bez_hasla(s):
+    """Silnik zakończył już to zadanie, więc na „anuluj” nie odpowie: kartę zamyka okno."""
+    s.upusc("D:\\Archiwa\\tajne.szw")
+    s.p.get_by_role("heading", name="Rozpakuj archiwum").wait_for()
+    s.dialog().get_by_role("button", name="Rozpakuj", exact=True).click()
+    s.p.get_by_role("heading", name="Podaj hasło").wait_for()
+    s.p.keyboard.press("Escape")
+    k = s.p.locator("#trwajace .karta")
+    assert not k.get_by_role("button", name="Pauza").is_visible()
+    s.p.evaluate("Atrapa.emituj('zamykanie')")
+    s.p.get_by_text("1 zadanie czeka na hasło i nie zostanie wykonane").wait_for()
+    s.dialog().get_by_role("button", name="Wróć").click()
+    k.get_by_role("button", name="Anuluj").click()
+    s.czekaj("document.querySelectorAll('#zakonczone .karta').length === 1", ms=2000)
+    assert "anulowane" in s.p.inner_text("#zakonczone") and s.p.evaluate("Atrapa.ile") == 0
+
+
+@test
+def to_samo_archiwum_dwa_razy(s):
+    """Podwójne kliknięcie i drugie zadanie o tym samym celu nie mogą po cichu zastąpić wyniku pierwszego."""
+    s.p.evaluate("Atrapa.predkosc = 5")
+    def okno():
+        s.upusc("D:\\notatki.txt")
+        s.p.get_by_role("heading", name="Spakuj: notatki.txt").wait_for()
+        s.czekaj("document.querySelector('dialog .podsumowanie b') !== null")
+    klik = "ile => { const b = [...document.querySelectorAll('dialog .d-dol button')].find(x => x.textContent === 'Spakuj'); for (let i = 0; i < ile; i++) b.click(); }"
+    okno()
+    s.p.evaluate(klik, 2)
+    s.czekaj("!document.querySelector('dialog[open]')")
+    s.p.wait_for_timeout(200)
+    assert len(s.polecenia("spakuj")) == 1, s.polecenia("spakuj")
+    okno()
+    s.p.evaluate(klik, 1)
+    s.p.get_by_text("Inne zadanie tworzy już to archiwum").wait_for()
+    assert len(s.polecenia("spakuj")) == 1
+    s.dialog().get_by_label("Nazwa archiwum").fill("notatki druga")
+    s.p.evaluate(klik, 1)
+    s.czekaj("Atrapa.polecenia.filter(x => x.cmd === 'spakuj').length === 2")
+
+
+@test
+def czesci_juz_istnieja(s):
+    """Silnik odmawia nadpisania części dopiero po całym pakowaniu, więc okno sprawdza to przed startem."""
+    s.p.evaluate("(async () => { const m = await import('./atrapa.js'); m.dopisz('D:\\\\notatki.szw.001'); })()")
+    s.upusc("D:\\notatki.txt")
+    s.p.get_by_role("heading", name="Spakuj: notatki.txt").wait_for()
+    d = s.dialog()
+    d.get_by_role("tab", name="Cel").click()
+    d.get_by_label("Podział na części").select_option("100")
+    d.get_by_role("button", name="Spakuj", exact=True).click()
+    d.get_by_text("Istnieją już części archiwum o tej nazwie").wait_for()
+    assert not s.polecenia("spakuj")
+
+
+@test
+def tomy_z_eksploratora(s):
+    """Zaznaczone wszystkie tomy to jedno archiwum, także przy „Rozpakuj tutaj” i „Sprawdź”."""
+    t = ["D:\\Archiwa\\a.part1.rar", "D:\\Archiwa\\a.part2.rar", "D:\\Archiwa\\a.part10.rar"]
+    for akcja, cmd in (("rozpakuj-tutaj", "rozpakuj"), ("sprawdz", "sprawdz")):
+        s.p.evaluate("([a, p]) => Atrapa.akcja(a, p)", [akcja, t])
+        s.czekaj("c => Atrapa.polecenia.some(x => x.cmd === c)", arg=cmd)
+        assert [x["archiwum"] for x in s.polecenia(cmd)] == t[:1], s.polecenia(cmd)
+        assert "grupa" not in s.polecenia(cmd)[0]
+
+
+@test
+def bez_obietnicy_naprawy(s):
+    """Przy stanie „uszkodzone” polecenie `napraw` zawsze odmawia, więc nie ma takiego przycisku."""
+    s.p.evaluate("Atrapa.predkosc = 5000; Atrapa.uszkodzone = 'uszkodzone'")
+    s.folder("Dane (D:)", "Archiwa")
+    s.wiersz("uszkodzone.szw").click()
+    s.p.click("[data-akcja=sprawdz]")
+    s.p.locator("#zakonczone").get_by_text("nieuszkodzone pliki").wait_for()
+    assert s.p.locator("#zakonczone .karta-dol button").count() == 0
+
+
+@test
+def cel_nie_ucieka_z_folderu(s):
+    w = s.p.evaluate("""async () => {
+      const r = await import('./rozpakuj.js');
+      return r.cele(['D:\\\\a\\\\...zip', 'D:\\\\a\\\\..zip', 'D:\\\\a\\\\x .zip', 'D:\\\\a\\\\x.7z', 'D:\\\\a\\\\con.zip'], { wspolny: false, podfolder: true });
+    }""")
+    assert w == ["D:\\a\\Archiwum", "D:\\a\\Archiwum (2)", "D:\\a\\x", "D:\\a\\x (2)", "D:\\a\\_con"], w
+
+
+@test
+def harmonogram_nowe_zadanie(s):
+    s.p.click('[data-akcja="harmonogram"]')
+    d = s.dialog()
+    d.get_by_text("Nie ma jeszcze żadnego zadania").wait_for()
+    s.p.evaluate("Atrapa.wybierz(['D:\\\\Projekty\\\\Umowy'])")
+    d.get_by_role("button", name="Nowe zadanie…").click()
+    s.dialog().get_by_role("button", name="Folder…").click()
+    d = s.dialog()
+    d.get_by_label("Nazwa zadania").wait_for()
+    s.czekaj("() => [...document.querySelectorAll('dialog input')].some(x => x.value === 'Umowy')")
+    s.zrzut("harmonogram_termin")
+    d.get_by_text("Co miesiąc", exact=True).click()
+    d.get_by_label("Dzień miesiąca").select_option("31")
+    d.get_by_label("Godzina").fill("07:05")
+    d.get_by_role("tab", name="Cel").click()
+    assert d.get_by_label("Nazwa archiwum").input_value() == "Umowy"
+    assert not d.get_by_label("Podział na części").is_visible()
+    d.get_by_label("Folder", exact=True).fill("E:\\Kopie")
+    d.get_by_role("tab", name="Szyfrowanie").click()
+    d.get_by_text("Zalecane", exact=True).click()
+    d.get_by_text("Hasłem", exact=True).click()
+    d.get_by_label("Hasło", exact=True).fill("tajne-123")
+    d.get_by_label("Powtórz hasło").fill("tajne-123")
+    d.get_by_role("button", name="Zapisz zadanie").click()
+    s.czekaj("() => Atrapa.plany.length === 1")
+    m = s.polecenia("harmonogram_zapisz")[0]
+    w = m["wpis"]
+    assert w["kiedy"] == {"co": "co_miesiac", "godzina": "07:05", "dzien_tygodnia": 5, "dzien_miesiaca": 31} and w["zostaw"] == 0, w
+    assert (w["cel"], w["plik"], w["wejscie"]) == ("E:\\Kopie", "Umowy.szw", ["D:\\Projekty\\Umowy"]), w
+    assert m["haslo"] == "tajne-123" and "tajne-123" not in json.dumps(w), "hasło w opisie zadania"
+    # po zapisie wraca lista z nowym zadaniem
+    d = s.dialog()
+    d.get_by_text("co miesiąc, dzień 31, o 07:05").wait_for()
+    s.zrzut("harmonogram_lista")
+    assert "tajne-123" not in s.p.evaluate("JSON.stringify(localStorage)")
+    # zmiana bez podania hasła zostawia dotychczasowe
+    d.get_by_role("button", name="Zmień…").click()
+    d = s.dialog()
+    assert d.get_by_label("Nazwa zadania").input_value() == "Umowy"
+    s.czekaj("() => [...document.querySelectorAll('dialog input')].some(x => x.value === 'E:\\\\Kopie')")
+    d.get_by_text("Trzymaj kilka ostatnich").click()
+    d.get_by_label("Ile ostatnich archiwów trzymać").fill("7")
+    d.get_by_role("button", name="Zapisz zadanie").click()
+    s.czekaj("() => Atrapa.plany[0].zostaw === 7")
+    m = s.polecenia("harmonogram_zapisz")[1]
+    assert m["zachowaj_haslo"] is True and m["haslo"] == "" and m["wpis"]["id"] == "h1" and m["wpis"]["kiedy"]["dzien_miesiaca"] == 31, m
+    d = s.dialog()
+    d.get_by_role("button", name="Wyłącz").click()
+    d.get_by_role("button", name="Włącz").click()
+    s.p.evaluate("Atrapa.predkosc = 5000")
+    d.get_by_role("button", name="Uruchom teraz").click()
+    s.czekaj("() => document.querySelector('#zakonczone')?.textContent.includes('wszystko się zgadza')")
+    s.p.click('[data-akcja="harmonogram"]')
+    s.dialog().get_by_text("test odczytu udany").wait_for()
+    s.dialog().get_by_role("button", name="Usuń").click()
+    s.dialog().get_by_role("button", name="Usuń zadanie").click()
+    s.czekaj("() => Atrapa.plany.length === 0")
+
+
+@test
+def harmonogram_bledy(s):
+    s.p.click('[data-akcja="harmonogram"]')
+    s.p.evaluate("Atrapa.wybierz(['D:\\\\Projekty\\\\Umowy'])")
+    s.dialog().get_by_role("button", name="Nowe zadanie…").click()
+    s.dialog().get_by_role("button", name="Folder…").click()
+    d = s.dialog()
+    s.czekaj("() => [...document.querySelectorAll('dialog input')].some(x => x.value === 'Umowy')")
+    n = d.get_by_label("Nazwa zadania")
+    n.fill("")
+    d.get_by_role("button", name="Zapisz zadanie").click()
+    d.get_by_text("Wpisz nazwę zadania.").wait_for()
+    # odmowa Windows: okno zostaje, z powodem
+    n.fill("błąd <b>")
+    d.get_by_role("button", name="Zapisz zadanie").click()
+    d.get_by_text("Odmowa dostępu").wait_for()
+    assert s.p.evaluate("Atrapa.plany.length") == 0
+
+
+@test
+def funkcje_pomocnicze(s):
+    w = s.p.evaluate("""async () => {
+      const p = await import('./pomoc.js'), h = await import('./haslo.js'), r = await import('./rozpakuj.js'), u = await import('./ustawienia.js');
+      return {
+        od: [1, 2, 5, 12, 22, 112, 1000].map(n => p.odmiana(n, 'plik', 'pliki', 'plików')),
+        cz: [p.czasOdDo(240, 360), p.czasOdDo(40, 65), p.czasOdDo(50, 200), p.czas(0.2), p.czasOdDo(7200, 9000), p.czasOdDo(0.4, 1)],
+        ba: [p.bajty(0), p.bajty(1536), p.bajty(1023 * 1024), p.bajtyOdDo(1.2 * 2**30, 1.4 * 2**30)],
+        tomy: p.bezDalszychTomow(['a.part1.rar', 'a.part2.rar', 'b.7z.001', 'b.7z.002', 'c.part2.rar', 'raport.2024', 'x 2.zip']),
+        cele: r.cele(['D:\\\\a\\\\x.zip', 'D:\\\\b\\\\x.7z'], { wspolny: true, folder: 'E:\\\\', podfolder: true }),
+        hasla: ['', 'haslo123', 'Qwerty12345!', 'aaaaaaaaaaaaaaaa', 'P@ssw0rd2024', 'k7#Vq9!xZr2$Lm5p', 'zielony rower tańczy nad stawem'].map(x => h.ocenHaslo(x).ocena),
+        nazwy: ['', 'con', 'a:b', 'ok.', 'dobra nazwa'].map(x => !!p.bladNazwy(x)),
+        szyfr: u.nazwijSzyfr('kaskada2'),
+      };
+    }""")
+    n = lambda l: [x.replace("\xa0", " ").replace("\u202f", " ") for x in l]
+    assert n(w["od"]) == ["1 plik", "2 pliki", "5 plików", "12 plików", "22 pliki", "112 plików", "1000 plików"], w["od"]
+    assert w["cz"] == ["4–6 min", "40–65 s", "50 s–3 min", "<1 s", "2–2,5 godz.", "do 1 s"], w["cz"]
+    assert w["ba"] == ["0 B", "1,5 KB", "1 MB", "1,2–1,4 GB"], w["ba"]
+    assert w["tomy"] == ["a.part1.rar", "b.7z.001", "c.part2.rar", "raport.2024", "x 2.zip"], w["tomy"]
+    assert w["cele"] == ["E:\\x", "E:\\x (2)"], w["cele"]
+    assert w["hasla"][0] == 0 and max(w["hasla"][1:5]) <= 2 and min(w["hasla"][5:]) == 4, w["hasla"]
+    assert w["nazwy"] == [True, True, True, True, False]
+
+
+def wyglad(b, adres):
+    """Zrzuty: ciemny motyw i odpowiedniki skalowania 150% i 200%."""
+    for nazwa, sz, wy, skala, motyw in [("ciemny", 1240, 780, 1, "dark"), ("skala150", 1280, 720, 1.5, "light"), ("skala200", 960, 540, 2, "dark"), ("male", 640, 420, 1, "light")]:
+        k = b.new_context(viewport={"width": sz, "height": wy}, device_scale_factor=skala, color_scheme=motyw, locale="pl-PL")
+        p = k.new_page()
+        p.goto(adres)
+        p.locator(".wiersz:visible").first.wait_for()
+        for f in ("Dane (D:)", "Projekty"):
+            p.locator(".wiersz:visible", has_text=f).dblclick()
+            p.wait_for_timeout(120)
+        p.evaluate("Atrapa.predkosc = 60")
+        p.locator(".wiersz:visible", has_text="nagranie.wav").click()
+        p.click("[data-akcja=spakuj]")
+        p.locator("dialog .prognoza tbody tr").nth(12).wait_for()
+        p.screenshot(path=str(ZRZUTY / f"30_{nazwa}_okienko.png"))
+        n = p.evaluate("(() => { const d = document.querySelector('dialog').getBoundingClientRect(); return d.left >= 0 && d.top >= 0 && d.right <= innerWidth && d.bottom <= innerHeight; })()")
+        assert n, f"okienko wystaje: {nazwa}"
+        p.locator("dialog").get_by_role("button", name="Spakuj", exact=True).click()
+        p.wait_for_timeout(2500)
+        p.screenshot(path=str(ZRZUTY / f"31_{nazwa}.png"))
+        assert p.evaluate("document.documentElement.scrollWidth <= innerWidth && document.getElementById('lista').scrollWidth <= document.getElementById('lista').clientWidth"), f"poziomy pasek: {nazwa}"
+        k.close()
+
+
+def main():
+    serwer = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Serwer, directory=str(UI)))
+    threading.Thread(target=serwer.serve_forever, daemon=True).start()
+    adres = f"http://127.0.0.1:{serwer.server_port}/index.html"
+    zle = 0
+    with sync_playwright() as pw:
+        b = pw.chromium.launch(channel="msedge", headless=True)
+        try:
+            wybrane = [t for t in TESTY if FILTR in t.__name__]
+            for t in wybrane:
+                s = None
+                try:
+                    s = Strona(b, adres)
+                    s.p.set_default_timeout(6000)
+                    t(s)
+                    assert not s.bledy, f"błędy w konsoli: {s.bledy[:3]}"
+                    print("PASS", t.__name__)
+                except Exception as e:
+                    zle += 1
+                    linia = traceback.extract_tb(e.__traceback__)
+                    linia = [x.lineno for x in linia if x.filename == __file__][-1]
+                    print(f"FAIL {t.__name__} (wiersz {linia}): {str(e)[:700]}", s and s.bledy[:3])
+                    s and s.zrzut("FAIL_" + t.__name__)
+                finally:
+                    s and s.k.close()
+            if ZRZUTY and not FILTR:
+                try:
+                    wyglad(b, adres)
+                    print("PASS wyglad")
+                except Exception as e:
+                    zle += 1
+                    print("FAIL wyglad:", str(e)[:500])
+            print(f"Razem: {len(wybrane)} testów, FAIL: {zle}")
+        finally:
+            b.close()
+            serwer.shutdown()
+    return 1 if zle else 0
+
+
+if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.exit(main())

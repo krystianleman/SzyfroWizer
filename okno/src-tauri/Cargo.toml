@@ -1,0 +1,37 @@
+[package]
+name = "szyfrowizer-okno"
+version = "0.1.0"
+edition = "2021"
+description = "SzyfroWizer - okno programu"
+
+[lib]
+name = "okno"
+path = "src/lib.rs"
+
+[[bin]]
+name = "SzyfroWizer"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["custom-protocol"] }
+tauri-plugin-single-instance = "2"
+rfd = { version = "0.15", default-features = false }
+drag = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_Debug",
+  "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi",
+] }
+
+# osobny workspace (glowny ma exclude = ["okno"])
+[workspace]
+
+[profile.release]
+opt-level = 2
+lto = "thin"
+codegen-units = 8
+strip = true

@@ -1,0 +1,286 @@
+//! Rozbiór wnętrza plików: strumienie Deflate (ZIP, DOCX, PDF, gzip, PNG) i JPEG
+//! zamieniane na postać lepiej ściśliwą, z przepisem odtworzenia co do bajtu.
+use crate::format::Kawalek;
+use crate::{blad, Wynik};
+use lepton_jpeg::{EnabledFeatures, SingleThreadPool};
+use preflate_rs::{preflate_whole_deflate_stream, recreate_whole_deflate_stream, PreflateConfig};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+
+/// Większe pliki idą strumieniem, bez rozbioru.
+pub const MAX_PLIK: usize = 64 << 20;
+pub const MAX_STRUMIEN: u64 = 512 << 20;
+/// krótsze strumienie nie zwracają kosztu poprawek
+const MIN_DEFLATE: usize = 128;
+
+struct Rozbior<'a> {
+    we: &'a [u8],
+    wy: Vec<u8>,
+    przepis: Vec<Kawalek>,
+    /// dokąd wejście jest już opisane
+    do_tad: usize,
+}
+
+impl Rozbior<'_> {
+    fn surowe(&mut self, koniec: usize) {
+        if koniec > self.do_tad {
+            self.wy.extend_from_slice(&self.we[self.do_tad..koniec]);
+            self.przepis.push(Kawalek::Surowe((koniec - self.do_tad) as u64));
+            self.do_tad = koniec;
+        }
+    }
+    fn deflate(&mut self, od: usize) -> bool {
+        if self.wy.len() as u64 > MAX_STRUMIEN / 2 {
+            return false;
+        }
+        let Some((n, tekst, popr)) = rozloz(&self.we[od..]) else { return false };
+        self.surowe(od);
+        self.wy.extend_from_slice(&tekst);
+        self.wy.extend_from_slice(&popr);
+        self.przepis.push(Kawalek::Deflate(tekst.len() as u64, popr.len() as u64));
+        self.do_tad = od + n;
+        true
+    }
+    fn jpeg(&mut self, od: usize, koniec: usize) -> bool {
+        let Some(v) = jpeg_spakuj(&self.we[od..koniec]) else { return false };
+        self.surowe(od);
+        self.przepis.push(Kawalek::Jpeg(v.len() as u64));
+        self.wy.extend_from_slice(&v);
+        self.do_tad = koniec;
+        true
+    }
+    fn png(&mut self, od: usize) -> bool {
+        let Some((koniec, dane, dl)) = idat(&self.we[od..]) else { return false };
+        let Some((n, tekst, popr)) = dane.get(2..).and_then(rozloz) else { return false };
+        let ogon = &dane[2 + n..];
+        self.surowe(od);
+        self.wy.extend_from_slice(&dane[..2]);
+        self.wy.extend_from_slice(&tekst);
+        self.wy.extend_from_slice(&popr);
+        self.wy.extend_from_slice(ogon);
+        self.przepis.push(Kawalek::Png(tekst.len() as u64, popr.len() as u64, ogon.len() as u64, dl));
+        self.do_tad = od + koniec;
+        true
+    }
+}
+
+/// Zwraca (długość strumienia, tekst, poprawki), gdy odtworzenie jest identyczne i opłacalne.
+fn rozloz(d: &[u8]) -> Option<(usize, Vec<u8>, Vec<u8>)> {
+    let konf = PreflateConfig { verify_compression: false, plain_text_limit: 128 << 20, ..Default::default() };
+    catch_unwind(AssertUnwindSafe(|| {
+        let (r, t) = preflate_whole_deflate_stream(d, &konf).ok()?;
+        let (n, t) = (r.compressed_size, t.text().to_vec());
+        if n < MIN_DEFLATE || n > d.len() || r.corrections.len() > n / 4 + 64 {
+            return None;
+        }
+        let z = recreate_whole_deflate_stream(&t, &r.corrections).ok()?;
+        (z == d[..n]).then_some((n, t, r.corrections))
+    }))
+    .ok()
+    .flatten()
+}
+
+fn cechy() -> EnabledFeatures {
+    EnabledFeatures { max_processor_threads: 1, max_partitions: 1, ..EnabledFeatures::compat_lepton_vector_write() }
+}
+fn jpeg_spakuj(d: &[u8]) -> Option<Vec<u8>> {
+    catch_unwind(AssertUnwindSafe(|| {
+        let mut v = std::io::Cursor::new(Vec::new());
+        lepton_jpeg::encode_lepton(&mut std::io::Cursor::new(d), &mut v, &cechy(), &SingleThreadPool {}).ok()?;
+        let v = v.into_inner();
+        (v.len() < d.len() && jpeg_rozpakuj(&v).ok()? == d).then_some(v)
+    }))
+    .ok()
+    .flatten()
+}
+fn jpeg_rozpakuj(v: &[u8]) -> Wynik<Vec<u8>> {
+    let mut wy = Vec::new();
+    catch_unwind(AssertUnwindSafe(|| lepton_jpeg::decode_lepton(&mut std::io::Cursor::new(v), &mut wy, &cechy(), &SingleThreadPool {})))
+        .map_err(|_| "uszkodzony obraz JPEG w archiwum".to_string())?
+        .map_err(|e| e.to_string())?;
+    Ok(wy)
+}
+
+/// Ciąg fragmentów IDAT od `d[0]`: (długość w pliku, złączone dane, długości). Tylko gdy sumy CRC są poprawne.
+fn idat(d: &[u8]) -> Option<(usize, Vec<u8>, Vec<u32>)> {
+    let (mut i, mut dane, mut dl) = (0, vec![], vec![]);
+    while let Some(g) = d.get(i..i + 8) {
+        let n = u32::from_be_bytes(g[..4].try_into().ok()?) as usize;
+        if &g[4..] != b"IDAT" {
+            break;
+        }
+        let tresc = d.get(i + 8..i + 8 + n)?;
+        if crc(&d[i + 4..i + 8 + n]).to_be_bytes() != *d.get(i + 8 + n..i + 12 + n)? {
+            return None;
+        }
+        dane.extend_from_slice(tresc);
+        dl.push(n as u32);
+        i += 12 + n;
+    }
+    (!dl.is_empty()).then_some((i, dane, dl))
+}
+
+fn crc(d: &[u8]) -> u32 {
+    const T: [u32; 256] = {
+        let mut t = [0u32; 256];
+        let mut i = 0;
+        while i < 256 {
+            let (mut c, mut k) = (i as u32, 0);
+            while k < 8 {
+                c = if c & 1 == 1 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+                k += 1;
+            }
+            t[i] = c;
+            i += 1;
+        }
+        t
+    };
+    !d.iter().fold(!0u32, |c, &b| T[((c ^ b as u32) & 255) as usize] ^ (c >> 8))
+}
+
+/// `None` = nic do zyskania, zapisz plik bez zmian.
+pub fn rozbierz(we: &[u8]) -> Option<(Vec<u8>, Vec<Kawalek>)> {
+    if we.len() < 200 || we.len() > MAX_PLIK {
+        return None;
+    }
+    let mut r = Rozbior { we, wy: Vec::with_capacity(we.len()), przepis: vec![], do_tad: 0 };
+    if we.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        r.jpeg(0, we.len());
+    }
+    let mut i = r.do_tad;
+    let pdf = we.starts_with(b"%PDF");
+    while i + 30 < we.len() {
+        let g = &we[i..];
+        let mut trafione = false;
+        match g[0] {
+            b'P' if g.starts_with(b"PK\x03\x04") => {
+                let u16le = |k: usize| u16::from_le_bytes([g[k], g[k + 1]]) as usize;
+                let u32le = |k: usize| u32::from_le_bytes([g[k], g[k + 1], g[k + 2], g[k + 3]]) as usize;
+                let od = i + 30 + u16le(26) + u16le(28);
+                let zaszyfrowany = u16le(6) & 1 == 1;
+                if od < we.len() && !zaszyfrowany {
+                    match u16le(8) {
+                        8 => trafione = r.deflate(od),
+                        0 if we[od..].starts_with(&[0xFF, 0xD8, 0xFF]) => {
+                            let koniec = od.saturating_add(u32le(18));
+                            trafione = koniec <= we.len() && koniec > od && r.jpeg(od, koniec);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            0x1F if g.starts_with(&[0x1F, 0x8B, 8]) => {
+                if let Some(od) = gzip(g) {
+                    trafione = r.deflate(i + od);
+                }
+            }
+            b's' if pdf && g.starts_with(b"stream") => {
+                let od = i + 6 + if g[6] == 13 && g[7] == 10 { 2 } else { 1 };
+                let t = &we[od..];
+                if t.len() > 200 {
+                    if t[0] & 15 == 8 && (t[0] as u32 * 256 + t[1] as u32) % 31 == 0 {
+                        trafione = r.deflate(od + 2);
+                    } else if t.starts_with(&[0xFF, 0xD8, 0xFF]) {
+                        if let Some(k) = znajdz(t, b"endstream") {
+                            let k = if t[..k].ends_with(b"\r\n") { k - 2 } else if t[..k].ends_with(b"\n") { k - 1 } else { k };
+                            trafione = r.jpeg(od, od + k);
+                        }
+                    }
+                }
+            }
+            0x89 if g.starts_with(b"\x89PNG\r\n\x1a\n") => {
+                // do pierwszego IDAT przez kolejne fragmenty
+                let mut k = 8;
+                while let Some(h) = g.get(k..k + 8) {
+                    if &h[4..] == b"IDAT" {
+                        trafione = r.png(i + k);
+                        break;
+                    }
+                    k += 12 + u32::from_be_bytes([h[0], h[1], h[2], h[3]]) as usize;
+                }
+            }
+            _ => {}
+        }
+        i = if trafione { r.do_tad } else { i + 1 };
+    }
+    if r.przepis.is_empty() {
+        return None;
+    }
+    r.surowe(we.len());
+    // ostatnia kontrola całości; po niej przepis jest pewny
+    (r.wy.len() as u64 <= MAX_STRUMIEN && zloz(&r.wy, &r.przepis, we.len()).ok()? == we).then_some((r.wy, r.przepis))
+}
+
+fn znajdz(d: &[u8], co: &[u8]) -> Option<usize> {
+    d.windows(co.len()).position(|w| w == co)
+}
+
+fn gzip(g: &[u8]) -> Option<usize> {
+    let f = *g.get(3)?;
+    if f & 0xE0 != 0 {
+        return None;
+    }
+    let mut p = 10;
+    if f & 4 != 0 {
+        p += 2 + u16::from_le_bytes([*g.get(p)?, *g.get(p + 1)?]) as usize;
+    }
+    for bit in [8, 16] {
+        if f & bit != 0 {
+            p += g.get(p..)?.iter().take(4096).position(|&b| b == 0)? + 1;
+        }
+    }
+    p += if f & 2 != 0 { 2 } else { 0 };
+    (p < g.len()).then_some(p)
+}
+
+/// Odtwarza oryginał. `rozm` ogranicza wynik, więc spreparowany przepis nie zajmie całej pamięci.
+pub fn zloz(str: &[u8], przepis: &[Kawalek], rozm: usize) -> Wynik<Vec<u8>> {
+    let mut wy: Vec<u8> = Vec::with_capacity(rozm.min(MAX_PLIK));
+    let mut i = 0usize;
+    let mut wez = |n: u64| -> Wynik<&[u8]> {
+        let k = i.checked_add(n as usize).filter(|k| *k <= str.len()).ok_or("nieprawidłowy przepis pliku")?;
+        let s = &str[i..k];
+        i = k;
+        Ok(s)
+    };
+    let deflate = |t: &[u8], p: &[u8]| -> Wynik<Vec<u8>> {
+        catch_unwind(AssertUnwindSafe(|| recreate_whole_deflate_stream(t, p)))
+            .map_err(|_| "nieprawidłowy przepis pliku".to_string())?
+            .map_err(|e| e.to_string())
+    };
+    for k in przepis {
+        match k {
+            Kawalek::Surowe(n) => wy.extend_from_slice(wez(*n)?),
+            Kawalek::Jpeg(n) => wy.extend(jpeg_rozpakuj(wez(*n)?)?),
+            Kawalek::Deflate(t, p) => {
+                let (t, p) = (wez(*t)?, wez(*p)?);
+                wy.extend(deflate(t, p)?);
+            }
+            Kawalek::Png(t, p, o, dl) => {
+                let mut z = wez(2)?.to_vec();
+                let (t, p) = (wez(*t)?, wez(*p)?);
+                z.extend(deflate(t, p)?);
+                z.extend_from_slice(wez(*o)?);
+                let mut z = &z[..];
+                for &n in dl {
+                    if n as usize > z.len() {
+                        return blad("nieprawidłowy przepis pliku");
+                    }
+                    let od = wy.len();
+                    wy.extend_from_slice(&n.to_be_bytes());
+                    wy.extend_from_slice(b"IDAT");
+                    wy.extend_from_slice(&z[..n as usize]);
+                    let c = crc(&wy[od + 4..]);
+                    wy.extend_from_slice(&c.to_be_bytes());
+                    z = &z[n as usize..];
+                }
+            }
+        }
+        if wy.len() > rozm {
+            return blad("nieprawidłowy przepis pliku");
+        }
+    }
+    if wy.len() != rozm {
+        return blad("nieprawidłowy przepis pliku");
+    }
+    Ok(wy)
+}
