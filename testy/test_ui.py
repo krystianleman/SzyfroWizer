@@ -388,6 +388,27 @@ def wczytanie_kopii_klucza(s):
 
 
 @test
+def nowy_wlasny_klucz(s):
+    s.p.evaluate("Atrapa.niepewnyKlucz()")
+    s.p.click("[data-akcja=klucze]")
+    d = s.dialog()
+    d.get_by_role("tab", name="Ten komputer").click()
+    d.get_by_text("Nie wiadomo, czy ten klucz powstał").wait_for()
+    d.get_by_role("button", name="To mój klucz").wait_for()
+    s.zrzut("14e_niepewny_klucz")
+    b = d.get_by_role("button", name="Utwórz nowy własny klucz")
+    b.click()
+    s.dialog().get_by_role("button", name="Anuluj").click()
+    assert s.polecenia("klucz_komputera_nowy") == []
+    b.click()
+    s.dialog().get_by_role("button", name="Utwórz klucz").click()
+    s.p.get_by_text("Nowe archiwa zamyka teraz klucz 7E44").wait_for()
+    d.locator("li", has_text="51C0-22AB-9E17-004D").wait_for()
+    assert "Nie wiadomo, czy" not in d.inner_text()
+    assert d.get_by_role("button", name="To mój klucz").count() == 0
+
+
+@test
 def formaty_obce(s):
     s.folder("Dane (D:)", "Projekty")
     s.wiersz("Umowy").click()

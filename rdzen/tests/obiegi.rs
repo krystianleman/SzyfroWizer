@@ -336,9 +336,9 @@ fn pula_nie_zmienia_zwyklego_rozbioru() {
     const ILE: u64 = 512 << 20;
     let mut rozebrane = 0;
     for (nr, p) in pliki.iter().enumerate() {
-        let pula = Pula::nowa(ILE);
+        let pula = Pula::nowa(ILE, 1 << 30);
         let wzor = rozbierz(p);
-        let w = rozbierz_z(p, Some(&Limit::nowy(&pula, || 0)));
+        let w = rozbierz_z(p, Some(&Limit::nowy(&pula, || 0, &|| false)));
         assert_eq!(wzor.as_ref().map(|w| (&w.0, format!("{:?}", w.1))), w.as_ref().map(|w| (&w.0, format!("{:?}", w.1))), "plik {nr}");
         assert!(!pula.zamknieta(), "plik {nr}");
         match w {
@@ -352,9 +352,33 @@ fn pula_nie_zmienia_zwyklego_rozbioru() {
     }
     assert!(rozebrane > 20, "{rozebrane}");
     // za mała pula: strumień zostaje spakowany, a pula się zamyka
-    let pula = Pula::nowa(1 << 20);
-    assert!(rozbierz_z(&gz(&vec![0; 3 << 20]), Some(&Limit::nowy(&pula, || 0))).is_none());
+    let pula = Pula::nowa(1 << 20, 1 << 30);
+    assert!(rozbierz_z(&gz(&vec![0; 3 << 20]), Some(&Limit::nowy(&pula, || 0, &|| false))).is_none());
     assert!(pula.zamknieta() && pula.wolne() == 1 << 20);
+}
+
+/// Strumień bez końca oddaje pamięć, ale nie pracę, więc nie da się go podsuwać bez końca.
+#[test]
+fn praca_nieudanych_strumieni_ma_limit() {
+    use rdzen::wnetrze::{rozbierz_z, Limit, Pula};
+    // zamiast końca strumienia blok o niedozwolonym typie
+    let mut jeden = vec![0x1F, 0x8B, 8, 0, 0, 0, 0, 0, 0, 255];
+    let mut z = flate2::write::DeflateEncoder::new(&mut jeden, flate2::Compression::new(6));
+    z.write_all(&vec![0; 4 << 20]).unwrap();
+    z.flush().unwrap();
+    std::mem::forget(z);
+    jeden.extend([7u8; 64]);
+    let zle = jeden.repeat(10);
+    let pula = Pula::nowa(512 << 20, 1 << 30);
+    assert!(rozbierz_z(&zle, Some(&Limit::nowy(&pula, || 0, &|| false))).is_none());
+    assert!(!pula.zamknieta() && pula.wolne() == 512 << 20, "pamięć wraca");
+    let pula = Pula::nowa(512 << 20, 12 << 20);
+    assert!(rozbierz_z(&zle, Some(&Limit::nowy(&pula, || 0, &|| false))).is_none());
+    assert!(pula.zamknieta() && pula.wolne() == 512 << 20, "praca nie wraca");
+    // po anulowaniu żaden strumień nie jest rozwijany
+    let pula = Pula::nowa(512 << 20, 1 << 30);
+    assert!(rozbierz_z(&gz(&vec![0; 4 << 20]), Some(&Limit::nowy(&pula, || 0, &|| true))).is_none());
+    assert!(!pula.zamknieta());
 }
 
 /// Małe pliki, które rozwijają się do gigabajtów, mieszczą się w prognozie we wspólnym limicie.

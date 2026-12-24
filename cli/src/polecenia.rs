@@ -365,7 +365,7 @@ fn nowy_plik(p: &Path, tresc: &str) -> Wynik<()> {
 
 fn stan_klucza() -> Wynik<Value> {
     let s = crate::komputer::stan()?;
-    Ok(json!({"jest": s.odcisk.is_some(), "odcisk": s.odcisk, "kopia": s.kopia, "ile": s.ile, "inne": s.inne}))
+    Ok(json!({"jest": s.odcisk.is_some(), "odcisk": s.odcisk, "kopia": s.kopia, "ile": s.ile, "inne": s.inne, "niepewny": s.niepewny}))
 }
 
 /// Spis leży obok programu; Windows uruchamia okno (bez konsoli), a gdy go nie ma, sam silnik.
@@ -463,6 +463,10 @@ pub fn wykonaj(p: &Polecenie, pr: &Praca, pam: &Pamiec) -> Wynik<Value> {
         }
         "klucz_komputera_uzywaj" => {
             crate::komputer::uzywaj(&p.odcisk)?;
+            stan_klucza()
+        }
+        "klucz_komputera_nowy" => {
+            crate::komputer::nowy()?;
             stan_klucza()
         }
         "prognoza" => {

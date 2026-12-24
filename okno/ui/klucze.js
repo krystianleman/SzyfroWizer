@@ -106,6 +106,7 @@ export function stanKlucza(poOdczycie) {
       const s = await Silnik.zapytaj({ cmd: "klucz_komputera" });
       w.replaceChildren(
         el("p", { class: "pomoc" }, !s.jest ? "Klucz powstanie sam przy pierwszym takim archiwum." : s.kopia ? "Kopia klucza została zapisana." : "Klucz tego komputera nie ma jeszcze kopii.", s.jest && " Odcisk: ", s.jest && el("code", {}, s.odcisk)),
+        s.niepewny ? el("p", { class: "nota" }, "Nie wiadomo, czy ten klucz powstał na tym komputerze, czy wczytano go z kopii w starszej wersji. Jeśli kopia była cudza, jej właściciel otworzy też nowe archiwa. Rozstrzygniesz to w oknie Klucze, zakładka „Ten komputer”.") : "",
         el("div", {}, przycisk(s.kopia ? "Zapisz kolejną kopię…" : "Zapisz kopię klucza…", () => oknoKopii(wczytaj), "maly")));
       poOdczycie?.(s);
     } catch (e) { w.replaceChildren(el("p", { class: "blad-pola" }, e.tekst || String(e))); }
@@ -124,7 +125,17 @@ function tenKomputer() {
       stan.wczytaj();
     } catch (e) { blad.textContent = e.tekst; }
   };
-  const stan = stanKlucza((s) => inne.replaceChildren(...(s.inne?.length ? [
+  const nowy = async () => {
+    blad.textContent = "";
+    if (!await zapytajO("Utworzyć nowy własny klucz?", ["Nowe archiwa „Bez hasła, tylko ten komputer” zamknie nowy klucz. Zrób potem jego kopię: poprzednia ich nie otworzy.", "Dotychczasowe klucze zostają i nadal otwierają swoje archiwa. Archiwa już zamknięte się nie zmieniają."], [["Anuluj", false], ["Utwórz klucz", true, "glowny"]])) return;
+    try {
+      const s = await Silnik.zapytaj({ cmd: "klucz_komputera_nowy" });
+      dymek("Nowe archiwa zamyka teraz klucz " + s.odcisk);
+      stan.wczytaj();
+    } catch (e) { blad.textContent = e.tekst; }
+  };
+  const stan = stanKlucza((s) => inne.replaceChildren(...(s.jest ? [el("div", { class: "rzad" },
+    s.niepewny && przycisk("To mój klucz", () => uzywaj(s.odcisk), "maly"), przycisk("Utwórz nowy własny klucz…", nowy, "maly"))] : []), ...(s.inne?.length ? [
     el("p", { class: "etykieta" }, "Pozostałe klucze"), el("p", { class: "pomoc" }, "Tylko otwierają swoje archiwa. Nowych nie zamykają."),
     el("ul", { class: "lista-plikow" }, s.inne.map((o) => el("li", {}, ikona("klodka"), el("code", {}, o), el("span", {}), przycisk("Używaj do nowych archiwów", () => uzywaj(o), "maly"))))] : [])));
   const plik = poleSciezki({ rodzaj: "plik", tytul: "Wskaż kopię klucza", filtry: FILTR_KOPII }), h = poleHasla();

@@ -68,7 +68,7 @@ let kanal = null, zyje = false, zegar = 0, tik = 0;
 let zad = [];
 const grupy = {}; // grupa -> ile naraz
 const plany = [];
-const kluczTu = { jest: false, odcisk: null, kopia: false, ile: 0, inne: [] };
+const kluczTu = { jest: false, odcisk: null, kopia: false, ile: 0, inne: [], niepewny: false };
 const nowyTu = () => { if (!kluczTu.jest) Object.assign(kluczTu, { jest: true, odcisk: "51C0-22AB-9E17-004D", ile: 1 }); };
 const wyslij = (m) => zyje && kanal?.onmessage?.(JSON.parse(JSON.stringify(m)));
 const koniec = (id, wynik) => wyslij({ typ: "koniec", id, ok: true, wynik });
@@ -78,7 +78,7 @@ function startSilnika() {
   if (zyje) return;
   zyje = true;
   zad = [];
-  setTimeout(() => wyslij({ typ: "gotowy", wersja: "1.01 (atrapa)" }), 10);
+  setTimeout(() => wyslij({ typ: "gotowy", wersja: "1.02 (atrapa)" }), 10);
   clearInterval(zegar);
   zegar = setInterval(krok, 250);
 }
@@ -100,7 +100,8 @@ function odbierz(m) {
     case "klucz_komputera": return koniec(m.id, kluczTu);
     case "klucz_komputera_kopia": nowyTu(); kluczTu.kopia = true; return koniec(m.id, { ...kluczTu, prywatny: m.prywatny });
     case "klucz_komputera_wczytaj": if (!m.haslo_klucza) return blad(m.id, "HASLO: plik klucza prywatnego jest chroniony hasłem", { haslo: true }); nowyTu(); if (!kluczTu.inne.length) { kluczTu.ile++; kluczTu.inne.push("A90D-3C77-E1F2-5B08"); } return koniec(m.id, kluczTu);
-    case "klucz_komputera_uzywaj": kluczTu.inne = [kluczTu.odcisk, ...kluczTu.inne.filter((x) => x !== m.odcisk)]; kluczTu.odcisk = m.odcisk; return koniec(m.id, kluczTu);
+    case "klucz_komputera_uzywaj": kluczTu.inne = [kluczTu.odcisk, ...kluczTu.inne].filter((x) => x !== m.odcisk); kluczTu.odcisk = m.odcisk; kluczTu.niepewny = false; return koniec(m.id, kluczTu);
+    case "klucz_komputera_nowy": if (kluczTu.jest) kluczTu.inne.unshift(kluczTu.odcisk); Object.assign(kluczTu, { jest: true, odcisk: "7E44-10BC-D2A9-6F31", kopia: false, ile: kluczTu.ile + 1, niepewny: false }); return koniec(m.id, kluczTu);
     case "skojarzenia": return koniec(m.id, ["szw", "zip", "7z", "rar", "tar", "gz", "xz", "zst", "bz2"].map((r, i) => ({ rozszerzenie: r, nasze: i === 0, inny_program: i === 1 ? "Eksplorator Windows" : null })));
     case "harmonogram_lista": return koniec(m.id, { wpisy: plany });
     case "harmonogram_zapisz": {
@@ -185,6 +186,7 @@ export const Atrapa = (window.Atrapa = {
   upusc: (paths) => { upuszczenie({ type: "enter", paths, position: { x: 1, y: 1 } }); setTimeout(() => upuszczenie({ type: "drop", paths, position: { x: 1, y: 1 } }), 30); },
   nad: (paths) => upuszczenie({ type: "enter", paths }), poza: () => upuszczenie({ type: "leave" }),
   awaria: (kod = 101, szczegoly = "thread 'main' panicked") => { const k = kanal; zyje = false; k.onmessage({ typ: "silnik_koniec", kod, szczegoly }); },
+  niepewnyKlucz: () => Object.assign(kluczTu, { jest: true, odcisk: "51C0-22AB-9E17-004D", ile: 1, kopia: true, niepewny: true }),
   akcja: (akcja, pliki) => { Atrapa.akcje.push({ akcja, pliki }); emituj("akcja"); },
   wybierz: (w) => (doWybrania = w), emituj,
 });

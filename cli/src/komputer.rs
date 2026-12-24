@@ -7,6 +7,19 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use szyfry::KluczPrywatny;
 
+/// Skąd klucz się wziął. Pliki sprzed 1.02 tego nie mówią.
+#[derive(Serialize, Deserialize, Default, Clone, Copy, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum Skad {
+    /// powstał na tym komputerze
+    Wlasny,
+    Wczytany,
+    /// wczytany albo nieznany, ale wyraźnie wybrany do nowych archiwów
+    Wybrany,
+    #[default]
+    #[serde(other)]
+    Nieznane,
+}
 #[derive(Serialize, Deserialize)]
 struct Pozycja {
     odcisk: String,
@@ -14,6 +27,14 @@ struct Pozycja {
     klucz: String,
     /// użytkownik ma kopię poza tym komputerem
     kopia: bool,
+    #[serde(default)]
+    skad: Skad,
+}
+impl Pozycja {
+    /// Wczytanie zawsze ustawiało `kopia`, więc stary klucz bez kopii na pewno powstał tutaj.
+    fn pochodzenie(&self) -> Skad {
+        if self.skad == Skad::Nieznane && !self.kopia { Skad::Wlasny } else { self.skad }
+    }
 }
 /// Pierwszy klucz zamyka nowe archiwa, wszystkie otwierają. Klucz z wczytanej kopii staje na początku tylko przez `uzywaj`.
 #[derive(Serialize, Deserialize, Default)]
@@ -29,6 +50,8 @@ pub struct Stan {
     pub ile: usize,
     /// odciski pozostałych kluczy: tylko otwierają
     pub inne: Vec<String>,
+    /// klucz nowych archiwów może być cudzą kopią, wczytaną przed 1.01 na komputerze bez klucza
+    pub niepewny: bool,
 }
 
 fn plik() -> Wynik<PathBuf> {
@@ -49,9 +72,9 @@ fn odsun(p: &Pozycja) -> Option<KluczPrywatny> {
     let t = String::from_utf8(harmonogram::dpapi(&b?, false)?).ok()?;
     KluczPrywatny::wczytaj(&t, None).ok().filter(|k| k.odcisk() == p.odcisk)
 }
-fn pozycja(k: &KluczPrywatny, kopia: bool) -> Wynik<Pozycja> {
+fn pozycja(k: &KluczPrywatny, kopia: bool, skad: Skad) -> Wynik<Pozycja> {
     let b = harmonogram::dpapi(k.zapisz(None)?.as_bytes(), true).ok_or("Windows nie zdołał zabezpieczyć klucza")?;
-    let p = Pozycja { odcisk: k.odcisk(), klucz: b.iter().map(|b| format!("{b:02x}")).collect(), kopia };
+    let p = Pozycja { odcisk: k.odcisk(), klucz: b.iter().map(|b| format!("{b:02x}")).collect(), kopia, skad };
     // zanim cokolwiek zostanie tym kluczem zamknięte, musi dać się odczytać
     if odsun(&p).is_none() {
         return blad("Windows nie odczytał zapisanego klucza");
@@ -81,7 +104,7 @@ fn aktywny_w(s: &mut Spis) -> Wynik<KluczPrywatny> {
         Some(p) => odsun(p).ok_or_else(|| "klucza tego komputera nie da się odczytać na tym koncie Windows; wczytaj jego kopię w oknie „Klucze”".to_string()),
         None => {
             let k = KluczPrywatny::generuj()?;
-            s.klucze.push(pozycja(&k, false)?);
+            s.klucze.push(pozycja(&k, false, Skad::Wlasny)?);
             Ok(k)
         }
     }
@@ -100,13 +123,15 @@ pub fn wszystkie() -> Vec<KluczPrywatny> {
 pub fn stan() -> Wynik<Stan> {
     let s = czytaj()?;
     let p = s.klucze.first();
-    Ok(Stan { odcisk: p.map(|p| p.odcisk.clone()), kopia: p.is_some_and(|p| p.kopia), ile: s.klucze.len(), inne: s.klucze.iter().skip(1).map(|p| p.odcisk.clone()).collect() })
+    Ok(Stan { odcisk: p.map(|p| p.odcisk.clone()), kopia: p.is_some_and(|p| p.kopia), ile: s.klucze.len(), inne: s.klucze.iter().skip(1).map(|p| p.odcisk.clone()).collect(),
+        niepewny: p.is_some_and(|p| p.pochodzenie() == Skad::Nieznane) })
 }
 /// Zapisuje kopię funkcją `zapisz` i odnotowuje, że istnieje.
 pub fn kopia(zapisz: impl FnOnce(&KluczPrywatny) -> Wynik<()>) -> Wynik<()> {
     zmien(|s| {
         let k = aktywny_w(s)?;
         zapisz(&k)?;
+        s.klucze[0].skad = s.klucze[0].pochodzenie();
         s.klucze[0].kopia = true;
         Ok(())
     })
@@ -115,12 +140,15 @@ pub fn kopia(zapisz: impl FnOnce(&KluczPrywatny) -> Wynik<()>) -> Wynik<()> {
 /// Kopia może być cudza, więc komputer bez klucza najpierw dostaje własny: wczytany tylko otwiera.
 pub fn dodaj(k: &KluczPrywatny) -> Wynik<()> {
     zmien(|s| {
-        let nowa = pozycja(k, true)?;
+        let mut nowa = pozycja(k, true, Skad::Wczytany)?;
         if s.klucze.is_empty() {
             aktywny_w(s)?;
         }
         match s.klucze.iter().position(|p| p.odcisk == nowa.odcisk) {
-            Some(i) => s.klucze[i] = nowa,
+            Some(i) => {
+                nowa.skad = s.klucze[i].pochodzenie();
+                s.klucze[i] = nowa;
+            }
             None => s.klucze.push(nowa),
         }
         Ok(())
@@ -133,7 +161,17 @@ pub fn uzywaj(odcisk: &str) -> Wynik<()> {
         if odsun(&s.klucze[i]).is_none() {
             return blad("tego klucza nie da się odczytać na tym koncie Windows; wczytaj jego kopię jeszcze raz");
         }
+        if s.klucze[i].pochodzenie() != Skad::Wlasny {
+            s.klucze[i].skad = Skad::Wybrany;
+        }
         s.klucze[..=i].rotate_right(1);
+        Ok(())
+    })
+}
+/// Nowy własny klucz zamyka odtąd nowe archiwa. Dotychczasowe zostają i nadal otwierają swoje.
+pub fn nowy() -> Wynik<()> {
+    zmien(|s| {
+        s.klucze.insert(0, pozycja(&KluczPrywatny::generuj()?, false, Skad::Wlasny)?);
         Ok(())
     })
 }

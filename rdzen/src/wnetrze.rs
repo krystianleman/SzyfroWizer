@@ -17,14 +17,17 @@ const MIN_DEFLATE: usize = 128;
 const MAX_TEKST: u64 = 128 << 20;
 
 /// Wspólna pula rozwiniętych bajtów dla wielu wątków. Kto nie zmieści się w niej choć raz, zamyka ją:
-/// dalsze strumienie zostają spakowane, więc spreparowane pliki nie zajmą pamięci ani czasu.
+/// dalsze strumienie zostają spakowane. Praca liczy się osobno i nie wraca: strumień, który zawiódł,
+/// oddaje pamięć, ale czas procesora już zużył.
 pub struct Pula {
     wolne: AtomicU64,
+    praca: AtomicU64,
     zamknieta: AtomicBool,
 }
 impl Pula {
-    pub fn nowa(bajty: u64) -> Pula {
-        Pula { wolne: AtomicU64::new(bajty), zamknieta: AtomicBool::new(false) }
+    /// `bajty` trzymane naraz i `praca`: wszystkie rozwinięte bajty, także te na nic.
+    pub fn nowa(bajty: u64, praca: u64) -> Pula {
+        Pula { wolne: AtomicU64::new(bajty), praca: AtomicU64::new(praca), zamknieta: AtomicBool::new(false) }
     }
     pub fn wolne(&self) -> u64 {
         self.wolne.load(SeqCst)
@@ -39,21 +42,25 @@ pub struct Limit<'a> {
     zegar: fn() -> u64,
     /// czas samego liczenia rozmiarów według `zegar`: przy pakowaniu go nie ma, więc nie należy do pomiaru
     pub liczenie: Cell<u64>,
+    /// zadanie anulowane
+    stop: &'a dyn Fn() -> bool,
 }
 impl<'a> Limit<'a> {
-    pub fn nowy(pula: &'a Pula, zegar: fn() -> u64) -> Limit<'a> {
-        Limit { pula, zegar, liczenie: Cell::new(0) }
+    pub fn nowy(pula: &'a Pula, zegar: fn() -> u64, stop: &'a dyn Fn() -> bool) -> Limit<'a> {
+        Limit { pula, zegar, liczenie: Cell::new(0), stop }
     }
     /// Rezerwuje miejsce na tekst strumienia, zanim cokolwiek trafi do pamięci. `None` = nie zmieści się.
     fn zajmij(&self, d: &[u8]) -> Option<u64> {
-        if self.pula.zamknieta() {
+        if self.pula.zamknieta() || (self.stop)() {
             return None;
         }
         let t = (self.zegar)();
         // zapas, bo przy błędnym strumieniu biblioteki mogą się różnić o ostatnie bajty; nadmiar zaraz wraca
-        let n = (dlugosc_tekstu(d, MAX_TEKST.min(self.pula.wolne())) + (64 << 10)).min(MAX_TEKST);
+        let tekst = dlugosc_tekstu(d, MAX_TEKST.min(self.pula.wolne()), self.stop);
+        let n = (tekst + (64 << 10)).min(MAX_TEKST);
         self.liczenie.set(self.liczenie.get() + (self.zegar)().saturating_sub(t));
-        if self.pula.wolne.try_update(SeqCst, SeqCst, |w| w.checked_sub(n)).is_err() {
+        let starczy = self.pula.praca.try_update(SeqCst, SeqCst, |w| w.checked_sub(tekst)).is_ok();
+        if !starczy || self.pula.wolne.try_update(SeqCst, SeqCst, |w| w.checked_sub(n)).is_err() {
             self.pula.zamknieta.store(true, SeqCst);
             return None;
         }
@@ -64,13 +71,13 @@ impl<'a> Limit<'a> {
     }
 }
 /// Długość tekstu strumienia Deflate bez trzymania go w pamięci; liczy najwyżej trochę ponad `max`.
-fn dlugosc_tekstu(d: &[u8], max: u64) -> u64 {
+fn dlugosc_tekstu(d: &[u8], max: u64, stop: &dyn Fn() -> bool) -> u64 {
     let (mut z, mut buf) = (flate2::Decompress::new(false), vec![0u8; 64 << 10]);
     loop {
         let przed = (z.total_in(), z.total_out());
         let w = z.decompress(&d[przed.0 as usize..], &mut buf, flate2::FlushDecompress::None);
         let po = (z.total_in(), z.total_out());
-        if !matches!(w, Ok(flate2::Status::Ok)) || po == przed || po.1 > max {
+        if !matches!(w, Ok(flate2::Status::Ok)) || po == przed || po.1 > max || stop() {
             return po.1;
         }
     }

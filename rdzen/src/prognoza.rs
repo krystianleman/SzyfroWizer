@@ -15,6 +15,8 @@ const KOTWICA: u64 = 48 << 20;
 const OKNO: u64 = 4 << 20;
 /// Tyle najwyżej rozwija z Deflate razem ze wszystkich plików. Zwykłe dane (do ok. 10 razy) mieszczą się z zapasem.
 const ROZWINIETE: u64 = 512 << 20;
+/// Tyle wolno rozwinąć łącznie, razem ze strumieniami, które na nic się nie przydały.
+const PRACA: u64 = 1 << 30;
 
 #[derive(Serialize, Clone, Debug, Default)]
 pub struct Poziom {
@@ -176,9 +178,10 @@ fn czytaj(pliki: &[pakuj::Wejscie], razem: u64, wn: bool, pr: &Praca) -> Vec<Cze
         }
         poz += p.rozm;
     }
-    let pula = wnetrze::Pula::nowa(ROZWINIETE);
+    let pula = wnetrze::Pula::nowa(ROZWINIETE, PRACA);
     let nast = AtomicUsize::new(0);
     let wy: Vec<Mutex<Option<Czesc>>> = co.iter().map(|_| Mutex::new(None)).collect();
+    let stop = || pr.st.anulowane();
     std::thread::scope(|s| {
         for _ in 0..pr.reg.watki().min(co.len()) {
             s.spawn(|| loop {
@@ -194,7 +197,7 @@ fn czytaj(pliki: &[pakuj::Wejscie], razem: u64, wn: bool, pr: &Praca) -> Vec<Cze
                 }
                 let mut c = Czesc { nr, okno, caly: od == 0 && d.len() as u64 == pliki[nr].rozm, klasa: klasa(&pliki[nr].nazwa), przed: d.len() as u64, strumien: vec![], rozbior: 0, skladanie: 0 };
                 if wn && od == 0 {
-                    let limit = wnetrze::Limit::nowy(&pula, cykle);
+                    let limit = wnetrze::Limit::nowy(&pula, cykle, &stop);
                     let t = cykle();
                     let w: Option<(Vec<u8>, Vec<Kawalek>)> = wnetrze::rozbierz_z(&d, Some(&limit));
                     let t2 = cykle();

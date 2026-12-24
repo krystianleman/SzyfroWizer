@@ -425,7 +425,7 @@ def test_bez_hasla(f):
         return w['wynik'] if ok else w
     a, b, c = inny('a'), inny('b'), inny('c')
     # 1. klucz komputera: powstaje sam, otwiera bez pytania, na innym komputerze trzeba klucza
-    assert u(a, 'klucz-komputera') == {'jest': False, 'odcisk': None, 'kopia': False, 'ile': 0, 'inne': []}
+    assert u(a, 'klucz-komputera') == {'jest': False, 'odcisk': None, 'kopia': False, 'ile': 0, 'inne': [], 'niepewny': False}
     k = f / 'komputer.szw'
     u(a, 'spakuj', k, d, '--bez-hasla', 'komputer', '--poziom', 1)
     s = u(a, 'klucz-komputera')
@@ -476,6 +476,30 @@ def test_bez_hasla(f):
     u(a, 'lista', f / 'g2.szw')
     for x in ('g1.szw', 'g2.szw'):
         u(g, 'lista', f / x)
+    assert not s4['niepewny'], 'klucz wybrany wyraźnie'
+    # 3b. plik kluczy sprzed 1.02: kopia wczytana na komputerze bez klucza zamykała nowe archiwa
+    st = f / 'st/klucze_komputera.json'
+    st.parent.mkdir()
+    stary = [x for x in json.loads((f / 'g/klucze_komputera.json').read_bytes())['klucze'] if x['odcisk'] == obcy]
+    def zapisz_stary(kopia):
+        st.write_text(json.dumps({'klucze': [{'odcisk': x['odcisk'], 'klucz': x['klucz'], 'kopia': kopia} for x in stary]}), 'utf-8')
+    zapisz_stary(False)
+    assert not u(inny('st'), 'klucz-komputera')['niepewny'], 'bez kopii klucz na pewno powstał tutaj'
+    assert not u(inny('st'), 'klucz-komputera-kopia', f / 'st1.szwklucz')['niepewny'], 'zapis kopii własnego klucza'
+    zapisz_stary(True)
+    z = u(inny('st'), 'klucz-komputera')
+    assert z['niepewny'] and z['odcisk'] == obcy and z['ile'] == 1, z
+    assert not u(inny('st'), 'klucz-komputera-uzywaj', obcy)['niepewny'], 'potwierdzony jako mój'
+    zapisz_stary(True)
+    n = u(inny('st'), 'klucz-komputera-nowy')
+    assert n['odcisk'] != obcy and n['inne'] == [obcy] and not n['kopia'] and not n['niepewny'] and n['ile'] == 2, n
+    u(inny('st'), 'lista', k)
+    u(inny('st'), 'spakuj', f / 'st.szw', d, '--bez-hasla', 'komputer', '--poziom', 1)
+    u(inny('st'), 'lista', f / 'st.szw')
+    assert u(a, 'lista', f / 'st.szw', ok=False)['haslo'], 'właściciel starej kopii nie otwiera nowych archiwów'
+    # wczytanie własnej kopii nie robi z własnego klucza cudzego
+    u(inny('st'), 'klucz-komputera-kopia', f / 'st2.szwklucz')
+    assert not u(inny('st'), 'klucz-komputera-wczytaj', f / 'st2.szwklucz')['niepewny']
     # zły plik kopii na czystym komputerze nie zostawia po sobie klucza
     u(inny('h'), 'klucz-komputera-wczytaj', kop, '--haslo-klucza', 'zle', ok=False)
     assert not u(inny('h'), 'klucz-komputera')['jest']

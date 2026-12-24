@@ -11,8 +11,8 @@ use serde_json::{json, Map, Value};
 use std::process::ExitCode;
 use std::sync::atomic::Ordering::Relaxed;
 
-pub const WERSJA: &str = "1.01";
-const POMOC: &str = "SzyfroWizer 1.01
+pub const WERSJA: &str = "1.02";
+const POMOC: &str = "SzyfroWizer 1.02
 
 szw spakuj ARCHIWUM PLIK...        --poziom 0-12 (6)  --naprawa 0-100 (3)  --format szw|zip|7z|tar|tar.gz|tar.xz|tar.zst
                                    --szyfr NAZWA  --haslo H  --plik-klucz P  --klucz P (.szwklucz lub .szwpub, można powtarzać)
@@ -30,6 +30,7 @@ Klucz tego komputera (szyfrowanie bez hasła):
 szw klucz-komputera                szw klucz-komputera-kopia PLIK.szwklucz  --haslo-klucza H
 szw klucz-komputera-wczytaj PLIK.szwklucz  --haslo-klucza H     (wczytany klucz tylko otwiera archiwa)
 szw klucz-komputera-uzywaj ODCISK  (od teraz ten klucz zamyka też nowe archiwa)
+szw klucz-komputera-nowy           (nowy własny klucz dla nowych archiwów; dotychczasowe zostają i nadal otwierają)
 
 Windows:
 szw skojarz OKNO_EXE [ROZSZERZENIE...]     szw menu-wlacz OKNO_EXE     szw menu-wylacz OKNO_EXE     szw odinstaluj OKNO_EXE
@@ -129,7 +130,7 @@ fn zbuduj(arg: &[String]) -> Result<(Polecenie, bool), String> {
             m.insert("wlacz".into(), (cmd == "harmonogram_wlacz").into());
         }
         "prognoza" => drop(m.insert("wejscie".into(), poz.collect::<Vec<_>>().into())),
-        "klucz_komputera" => {}
+        "klucz_komputera" | "klucz_komputera_nowy" => {}
         "klucz_komputera_kopia" | "klucz_komputera_wczytaj" => drop(m.insert("prywatny".into(), wez("nazwę pliku klucza")?.into())),
         "klucz_komputera_uzywaj" => drop(m.insert("odcisk".into(), wez("odcisk klucza")?.into())),
         "skojarz" | "menu_wlacz" | "menu_wylacz" | "odinstaluj" => {
