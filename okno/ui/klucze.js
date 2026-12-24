@@ -1,4 +1,4 @@
-// Klucze: nowa para, zamki istniejącego archiwum, zmiana hasła.
+// Klucze: nowy zestaw (prywatny i publiczny), zamki istniejącego archiwum, zmiana hasła, klucz tego komputera.
 import { el, ikona, przycisk, nazwaPliku, folderPliku, dymek, toSzw } from "./pomoc.js";
 import { Silnik, wywolaj } from "./most.js";
 import { okienko, pole, poleHasla, poleSciezki, polaDostepu, zakladki, zapytajO, FILTR_KLUCZE } from "./okienka.js";
@@ -7,18 +7,31 @@ import { ocenHaslo } from "./haslo.js";
 const FILTR_SZW = [{ nazwa: "Archiwa SzyfroWizera", rozszerzenia: ["szw"] }];
 
 function formularzPary(poUtworzeniu) {
-  const gdzie = poleSciezki({ rodzaj: "zapisz", tytul: "Zapisz klucz prywatny", nazwa: "moj.szwklucz", filtry: [{ nazwa: "Klucz prywatny", rozszerzenia: ["szwklucz"] }] });
+  const gdzie = poleSciezki({ rodzaj: "folder", tytul: "Wybierz folder na klucze" });
+  const nazwa = el("input", { type: "text", value: "moje klucze", maxlength: 100, spellcheck: false, autocomplete: "off" });
   const h1 = poleHasla(), h2 = poleHasla();
   const blad = el("p", { class: "blad-pola", role: "alert" });
+  const powstana = el("p", { class: "pomoc" });
+  const pliki = () => {
+    const n = nazwa.value.trim().replace(/\.szw(klucz|pub)$/i, "");
+    return n && `${gdzie.we.value.trim().replace(/[\\/]+$/, "")}\\${n}`;
+  };
+  const pokazPliki = () => {
+    const n = nazwaPliku(pliki() || "");
+    powstana.textContent = n ? `Powstaną dwa pliki: ${n}.szwklucz (prywatny) i ${n}.szwpub (publiczny).` : "";
+  };
+  nazwa.addEventListener("input", pokazPliki);
+  pokazPliki();
   const kopia = el("input", { type: "checkbox", onchange: () => (blad.textContent = "") });
   const wynik = el("div", {});
   const ocena = el("p", { class: "pomoc" });
   h1.we.addEventListener("input", () => (ocena.textContent = h1.we.value ? "Hasło: " + ocenHaslo(h1.we.value).opis.toLowerCase() : ""));
-  const b = przycisk("Utwórz parę kluczy", async () => {
-    let p = gdzie.we.value.trim();
+  const b = przycisk("Utwórz zestaw kluczy", async () => {
     blad.textContent = "";
-    if (!/^([a-z]:\\|\\\\)/i.test(p)) return (blad.textContent = "Wybierz miejsce na klucz prywatny.");
-    if (!/\.szwklucz$/i.test(p)) p += ".szwklucz";
+    if (!/^([a-z]:\\|\\\\)/i.test(gdzie.we.value.trim())) return (blad.textContent = "Wybierz folder na klucze.");
+    if (!pliki()) return (blad.textContent = "Wpisz nazwę zestawu.");
+    if (/[\\/:*?"<>|]/.test(nazwa.value)) return (blad.textContent = 'Nazwa nie może zawierać znaków \\ / : * ? " < > |');
+    const p = pliki() + ".szwklucz";
     if (h1.we.value !== h2.we.value) return (blad.textContent = "Hasła się różnią.");
     if (!kopia.checked) return (blad.textContent = "Potwierdź, że zrobisz kopię klucza.");
     const zajete = (await wywolaj("informacje", { sciezki: [p, p.replace(/klucz$/i, "pub")] })).find((x) => x.istnieje);
@@ -42,15 +55,85 @@ function formularzPary(poUtworzeniu) {
   }, "glowny");
   const formularz = el("div", { class: "zakladka" },
     el("p", {}, "Klucz prywatny zastępuje hasło: tym samym plikiem zamykasz i otwierasz archiwa. Klucz publiczny możesz dać innym, żeby pakowali dla Ciebie."),
-    pole("Gdzie zapisać klucz prywatny", gdzie.el), el("div", { class: "rzad" }, pole("Hasło klucza (nieobowiązkowe)", h1.el), pole("Powtórz hasło", h2.el)), ocena,
+    pole("Folder na klucze", gdzie.el), pole("Nazwa zestawu", nazwa), powstana, el("div", { class: "rzad" }, pole("Hasło klucza (nieobowiązkowe)", h1.el), pole("Powtórz hasło", h2.el)), ocena,
     el("p", { class: "nota" }, "Utrata klucza prywatnego oznacza utratę danych. Nie ma kopii u producenta ani innej drogi do środka."),
     el("label", { class: "wybor" }, kopia, el("span", {}, "Rozumiem i zrobię kopię klucza na innym nośniku")), blad, el("div", {}, b));
   return el("div", { class: "zakladka" }, formularz, wynik);
 }
 
-/** Samodzielne okienko nowej pary, otwierane z ustawień szyfrowania. */
+/** Samodzielne okienko nowego zestawu, otwierane z ustawień szyfrowania. */
 export function nowaPara(poUtworzeniu) {
-  const d = okienko({ tytul: "Nowa para kluczy", zawartosc: el("div", { class: "d-tresc" }, formularzPary((p) => { d.zamknij(); poUtworzeniu(p); })), dol: null });
+  const d = okienko({ tytul: "Nowy zestaw kluczy", zawartosc: el("div", { class: "d-tresc" }, formularzPary((p) => { d.zamknij(); poUtworzeniu(p); })), dol: null });
+}
+
+// ---------- klucz tego komputera ----------
+
+const FILTR_KOPII = [{ nazwa: "Klucz prywatny", rozszerzenia: ["szwklucz"] }];
+
+function oknoKopii(poZapisie) {
+  const gdzie = poleSciezki({ rodzaj: "zapisz", tytul: "Zapisz kopię klucza", nazwa: "klucz tego komputera.szwklucz", filtry: FILTR_KOPII });
+  const h1 = poleHasla(), h2 = poleHasla();
+  const blad = el("p", { class: "blad-pola", role: "alert" });
+  const zapisz = async () => {
+    let p = gdzie.we.value.trim();
+    blad.textContent = "";
+    if (!/^([a-z]:\\|\\\\)/i.test(p)) return (blad.textContent = "Wybierz miejsce na kopię klucza.");
+    if (!/\.szwklucz$/i.test(p)) p += ".szwklucz";
+    if (h1.we.value !== h2.we.value) return (blad.textContent = "Hasła się różnią.");
+    if ((await wywolaj("informacje", { sciezki: [p] }))[0].istnieje) return (blad.textContent = "Ten plik już istnieje. Wybierz inną nazwę.");
+    b.disabled = true;
+    try {
+      await Silnik.zapytaj({ cmd: "klucz_komputera_kopia", prywatny: p, haslo_klucza: h1.we.value });
+      d.zamknij();
+      dymek("Kopia klucza zapisana: " + nazwaPliku(p));
+      poZapisie();
+    } catch (e) { blad.textContent = e.tekst; }
+    b.disabled = false;
+  };
+  const b = przycisk("Zapisz kopię", zapisz, "glowny");
+  const d = okienko({ tytul: "Kopia klucza tego komputera", klasa: "male",
+    zawartosc: el("div", { class: "d-tresc" },
+      el("p", {}, "Kto ma ten plik, otworzy archiwa zaszyfrowane bez hasła na tym komputerze. Trzymaj go na pendrivie lub innym dysku."),
+      pole("Gdzie zapisać", gdzie.el), pole("Hasło kopii (nieobowiązkowe)", h1.el), pole("Powtórz hasło", h2.el), blad),
+    dol: el("div", { class: "d-dol" }, przycisk("Anuluj", () => d.zamknij()), b) });
+}
+
+/** Stan klucza komputera z przyciskiem kopii. wczytaj() odświeża. */
+export function stanKlucza() {
+  const w = el("div", { class: "zakladka", "aria-live": "polite" });
+  const wczytaj = async () => {
+    try {
+      const s = await Silnik.zapytaj({ cmd: "klucz_komputera" });
+      w.replaceChildren(
+        el("p", { class: "pomoc" }, !s.jest ? "Klucz powstanie sam przy pierwszym takim archiwum." : s.kopia ? "Kopia klucza została zapisana." : "Klucz tego komputera nie ma jeszcze kopii.", s.jest && " Odcisk: ", s.jest && el("code", {}, s.odcisk)),
+        el("div", {}, przycisk(s.kopia ? "Zapisz kolejną kopię…" : "Zapisz kopię klucza…", () => oknoKopii(wczytaj), "maly")));
+    } catch (e) { w.replaceChildren(el("p", { class: "blad-pola" }, e.tekst || String(e))); }
+  };
+  return { el: w, wczytaj };
+}
+
+function tenKomputer() {
+  const stan = stanKlucza();
+  const plik = poleSciezki({ rodzaj: "plik", tytul: "Wskaż kopię klucza", filtry: FILTR_KOPII }), h = poleHasla();
+  const blad = el("p", { class: "blad-pola", role: "alert" });
+  const b = przycisk("Wczytaj kopię", async () => {
+    blad.textContent = "";
+    if (!/\.szwklucz$/i.test(plik.we.value.trim())) return (blad.textContent = "Wskaż plik kopii .szwklucz.");
+    b.disabled = true;
+    try {
+      await Silnik.zapytaj({ cmd: "klucz_komputera_wczytaj", prywatny: plik.we.value.trim(), haslo_klucza: h.we.value });
+      h.we.value = "";
+      dymek("Klucz wczytany. Archiwa zamknięte nim otworzą się teraz same.");
+      stan.wczytaj();
+    } catch (e) { blad.textContent = e.tekst; }
+    b.disabled = false;
+  });
+  stan.wczytaj();
+  return el("div", { class: "zakladka" },
+    el("p", {}, "Tym kluczem program zamyka archiwa szyfrowane „Bez hasła, tylko ten komputer” i sam je potem otwiera. Klucz jest zabezpieczony przez Windows i odczyta go tylko to konto."),
+    stan.el,
+    el("div", {}, el("p", { class: "etykieta" }, "Archiwa z innego komputera albo sprzed instalacji Windows"),
+      el("div", { class: "rzad" }, pole("Kopia klucza (.szwklucz)", plik.el), pole("Hasło kopii, jeśli było", h.el)), blad, el("div", { class: "karta-dol" }, b)));
 }
 
 function zamki(poczatkowe) {
@@ -87,6 +170,7 @@ function zamki(poczatkowe) {
     };
     const z = i.zamki || [];
     tresc.replaceChildren(
+      i.otwarte ? el("p", { class: "nota" }, "To archiwum otworzy każdy. Żeby je zabezpieczyć, dodaj hasło albo klucz, a potem usuń zamek „Otwarty”. Kto ma już kopię tego pliku, nadal ją otworzy.") : "",
       el("div", {}, el("p", { class: "etykieta" }, "Zamki tego archiwum"), el("p", { class: "pomoc" }, "Każdy z nich otwiera całe archiwum."),
         el("ul", { class: "lista-plikow" }, z.map((opis, k) => el("li", {}, ikona("klodka"), el("span", {}, String(opis)), z.length > 1 && przycisk("Usuń", async () => {
           if (await zapytajO("Usunąć ten zamek?", [String(opis), "Tym hasłem lub kluczem nie da się już otworzyć archiwum."], [["Anuluj", false], ["Usuń zamek", true, "glowny"]])) wykonaj({ cmd: "zamek_usun", nr: k }, "Zamek usunięty");
@@ -104,7 +188,7 @@ function zamki(poczatkowe) {
 }
 
 export function oknoKluczy(archiwum = "") {
-  const a = formularzPary(null), b = zamki(archiwum);
-  const zak = zakladki([["para", "Nowa para kluczy", a], ["zamki", "Zamki archiwum", b]], archiwum ? "zamki" : "para");
-  okienko({ tytul: "Klucze", zawartosc: [zak.pasek, el("div", { class: "d-tresc stala" }, a, b)], dol: null });
+  const a = formularzPary(null), b = zamki(archiwum), c = tenKomputer();
+  const zak = zakladki([["para", "Nowy zestaw kluczy", a], ["zamki", "Zamki archiwum", b], ["komputer", "Ten komputer", c]], archiwum ? "zamki" : "para");
+  okienko({ tytul: "Klucze", zawartosc: [zak.pasek, el("div", { class: "d-tresc stala" }, a, b, c)], dol: null });
 }

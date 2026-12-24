@@ -4,6 +4,7 @@ mod kalendarz;
 mod okna;
 
 pub use kalendarz::{dni_miesiaca, Chwila, Kiedy};
+pub use okna::dpapi;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -267,6 +268,13 @@ impl Harmonogram {
             s.wpisy.remove(i);
             Ok(())
         })
+    }
+
+    /// Przed odinstalowaniem: usuwa wszystkie zadania z Windows, bo wskazywałyby nieistniejący program.
+    pub fn usun_wszystkie(&self) -> Wynik<usize> {
+        let ids: Vec<String> = self.czytaj()?.wpisy.into_iter().map(|w| w.id).collect();
+        ids.iter().try_for_each(|id| self.usun(id))?;
+        Ok(ids.len())
     }
 
     /// Wykonuje wpis: `pakuj` dostaje pola polecenia `spakuj` i zwraca jego wynik.

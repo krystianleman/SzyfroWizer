@@ -1,14 +1,16 @@
 """Testy interfejsu na atrapie silnika: Edge bez okna (headless), z tym samym CSP co w Tauri.
-Użycie: py -3.12 test_ui.py [--zrzuty FOLDER] [-k fragment_nazwy]
+Użycie: py -3.12 test_ui.py [--zrzuty FOLDER] [-k fragment_nazwy] [--tylko nazwa,nazwa]
 """
 import functools, http.server, json, pathlib, re, sys, threading, time, traceback
 from playwright.sync_api import sync_playwright
+import wersja
 
-TU = pathlib.Path(__file__).resolve().parent
-UI = TU.parent / "ui"
-CSP = "; ".join(f"{k} {v}" for k, v in json.loads((TU.parent / "src-tauri/tauri.conf.json").read_text("utf-8"))["app"]["security"]["csp"].items())
+OKNO = wersja.ZRODLA / "okno"
+UI = OKNO / "ui"
+CSP = "; ".join(f"{k} {v}" for k, v in json.loads((OKNO / "src-tauri/tauri.conf.json").read_text("utf-8"))["app"]["security"]["csp"].items())
 ZRZUTY = pathlib.Path(sys.argv[sys.argv.index("--zrzuty") + 1]) if "--zrzuty" in sys.argv else None
 FILTR = sys.argv[sys.argv.index("-k") + 1] if "-k" in sys.argv else ""
+TYLKO = sys.argv[sys.argv.index("--tylko") + 1].split(",") if "--tylko" in sys.argv else None
 
 
 class Serwer(http.server.SimpleHTTPRequestHandler):
@@ -234,7 +236,7 @@ def pakowanie_prognoza_i_tryb_odwrotny(s):
     d.get_by_role("button", name="Spakuj", exact=True).click()
     c = s.polecenia("spakuj")[-1]
     assert c["cel"] == "D:\\Projekty\\nagranie.szw" and c["poziom"] == 7 and c["szyfr"] == "" and c["naprawa"] == 3 and c["test_po"] is True, c
-    pola = "wejscie cel format poziom duplikaty wnetrze filtry naprawa szyfr kdf sila haslo plik_klucz klucze haslo_klucza ukryj_nazwy slownik_mb watki ram_mb test_po czesci_mb id cmd".split()
+    pola = "wejscie cel format poziom duplikaty wnetrze filtry naprawa szyfr kdf sila haslo plik_klucz klucze haslo_klucza bez_hasla ukryj_nazwy slownik_mb watki ram_mb test_po czesci_mb id cmd".split()
     assert set(c) == set(pola), set(c) ^ set(pola)
 
 
@@ -279,14 +281,22 @@ def zamykanie_kluczem(s):
     d = s.dialog()
     d.get_by_text("Kluczem", exact=True).click()
     assert not d.get_by_label("Hasło", exact=True).is_visible()
-    d.get_by_role("button", name="Utwórz nową parę kluczy").click()
+    d.get_by_role("button", name="Utwórz nowy zestaw kluczy").click()
     n = s.dialog()
-    n.get_by_label("Gdzie zapisać klucz prywatny").fill("E:\\Kopie\\ja.szwklucz")
-    n.get_by_role("button", name="Utwórz parę kluczy").click()
+    b = n.get_by_role("button", name="Utwórz zestaw kluczy")
+    b.click()
+    n.get_by_text("Wybierz folder na klucze").wait_for()
+    n.get_by_label("Folder na klucze").fill("E:\\Kopie\\")
+    n.get_by_label("Nazwa zestawu").fill("a:b")
+    b.click()
+    n.get_by_text("Nazwa nie może zawierać").wait_for()
+    n.get_by_label("Nazwa zestawu").fill("ja")
+    n.get_by_text("ja.szwklucz (prywatny) i ja.szwpub (publiczny)").wait_for()
+    b.click()
     n.get_by_text("Potwierdź, że zrobisz kopię").wait_for()
     n.get_by_label(re.compile("Rozumiem")).check()
     s.zrzut("13_nowa_para")
-    n.get_by_role("button", name="Utwórz parę kluczy").click()
+    b.click()
     n.get_by_text("7F3A-91C2").wait_for()
     n.get_by_role("button", name="Użyj tego klucza").click()
     s.zrzut("14_kluczem")
@@ -294,6 +304,72 @@ def zamykanie_kluczem(s):
     s.czekaj("Atrapa.polecenia.some(x => x.cmd === 'zaszyfruj')")
     c = s.polecenia("zaszyfruj")[-1]
     assert c["klucze"] == ["E:\\Kopie\\ja.szwklucz"] and c["haslo"] == "", c
+
+
+@test
+def bez_hasla(s):
+    """Klucz tego komputera z kopią i archiwum otwarte dla każdego; pola haseł znikają i nic z nich nie wychodzi."""
+    s.folder("Dane (D:)", "Projekty")
+    s.wiersz("plan pracy.docx").click()
+    s.p.click("[data-akcja=zaszyfruj]")
+    d = s.dialog()
+    d.get_by_label("Hasło", exact=True).fill("zostalo-w-polu")
+    d.get_by_text("Bez hasła", exact=True).click()
+    assert not d.get_by_label("Hasło", exact=True).is_visible()
+    assert d.get_by_label("Tylko ten komputer").is_checked()
+    d.get_by_text("Klucz powstanie sam").wait_for()
+    assert "na zawsze" in d.inner_text()
+    s.zrzut("14a_bez_hasla")
+    d.get_by_role("button", name="Zapisz kopię klucza").click()
+    n = s.dialog()
+    n.get_by_label("Gdzie zapisać").fill("E:\\Kopie\\tu")
+    n.get_by_role("button", name="Zapisz kopię", exact=True).click()
+    d.get_by_text("Kopia klucza została zapisana").wait_for()
+    assert s.polecenia("klucz_komputera_kopia")[-1]["prywatny"] == "E:\\Kopie\\tu.szwklucz"
+    d.get_by_role("button", name="Zaszyfruj", exact=True).click()
+    s.czekaj("Atrapa.polecenia.some(x => x.cmd === 'zaszyfruj')")
+    c = s.polecenia("zaszyfruj")[-1]
+    assert c["bez_hasla"] == "komputer" and c["haslo"] == "" and c["klucze"] == [] and c["szyfr"] == "xchacha20" and "bez" not in c, c
+    # otwarte dla każdego, z wyraźnym ostrzeżeniem
+    s.wiersz("Umowy").click()
+    s.p.click("[data-akcja=zaszyfruj]")
+    d = s.dialog()
+    d.get_by_text("Bez hasła", exact=True).click()
+    d.get_by_label("Każdy, kto ma SzyfroWizera").check()
+    assert "Nie używaj tego do poufnych plików" in d.inner_text() and not d.get_by_role("button", name="kopię").is_visible()
+    s.zrzut("14b_otwarte")
+    d.get_by_role("button", name="Zaszyfruj", exact=True).click()
+    s.czekaj("Atrapa.polecenia.filter(x => x.cmd === 'zaszyfruj').length === 2")
+    assert s.polecenia("zaszyfruj")[-1]["bez_hasla"] == "otwarte"
+    # powrót do hasła: znacznik „bez hasła” nie zostaje
+    s.wiersz("Strona").click()
+    s.p.click("[data-akcja=zaszyfruj]")
+    d = s.dialog()
+    d.get_by_text("Bez hasła", exact=True).click()
+    d.get_by_text("Hasłem", exact=True).click()
+    d.get_by_label("Hasło", exact=True).fill("abc")
+    d.get_by_label("Powtórz hasło").fill("abc")
+    d.get_by_role("button", name="Zaszyfruj", exact=True).click()
+    s.czekaj("Atrapa.polecenia.filter(x => x.cmd === 'zaszyfruj').length === 3")
+    c = s.polecenia("zaszyfruj")[-1]
+    assert c["bez_hasla"] == "" and c["haslo"] == "abc", c
+
+
+@test
+def wczytanie_kopii_klucza(s):
+    s.p.click("[data-akcja=klucze]")
+    d = s.dialog()
+    d.get_by_role("tab", name="Ten komputer").click()
+    d.get_by_role("button", name="Wczytaj kopię").click()
+    d.get_by_text("Wskaż plik kopii").wait_for()
+    d.get_by_label("Kopia klucza (.szwklucz)").fill("E:\\Kopie\\tu.szwklucz")
+    d.get_by_role("button", name="Wczytaj kopię").click()
+    d.get_by_text("chroniony hasłem").wait_for()
+    d.get_by_label("Hasło kopii, jeśli było").fill("k1")
+    s.zrzut("14c_ten_komputer")
+    d.get_by_role("button", name="Wczytaj kopię").click()
+    s.p.get_by_text("Klucz wczytany").wait_for()
+    assert d.get_by_label("Hasło kopii, jeśli było").input_value() == ""
 
 
 @test
@@ -324,9 +400,17 @@ def zadania_pauza_kolejnosc_anuluj(s):
     s.p.get_by_text("Zostało").first.wait_for()
     s.p.wait_for_timeout(1500)
     s.zrzut("16_zadania")
+    # pasek zadań: szeroki, karty z równymi marginesami i nic nie wychodzi poza krawędź
+    m = s.p.evaluate("""(() => { const z = document.getElementById('zadania').getBoundingClientRect(), k = document.querySelector('#trwajace .karta').getBoundingClientRect();
+      return [z.width, k.left - z.left, z.right - k.right, [...document.querySelectorAll('#mierniki dd, .karta-etap, .bieg-powod')].every(e => e.scrollWidth <= e.clientWidth + 1)]; })()""")
+    assert m[0] >= 380 and abs(m[1] - m[2]) <= 4 and m[3], m
     k = s.p.locator("#trwajace .karta")
     k.nth(0).get_by_role("button", name="Pauza").click()
-    assert "Wstrzymane" in k.nth(0).inner_text()
+    assert "Wstrzymane" in k.nth(0).inner_text() and "Wstrzymane" not in k.nth(1).inner_text()
+    # przyciski mają widoczne podpisy, a krzyżyk „Usuń z listy” dopiero po zakończeniu
+    assert "Wznów" in k.nth(0).inner_text() and "Anuluj" in k.nth(0).inner_text()
+    assert not k.nth(0).get_by_role("button", name="Usuń z listy").is_visible()
+    s.zrzut("16a_wstrzymane")
     k.nth(0).get_by_role("button", name="Wznów").click()
     assert [x["cmd"] for x in s.p.evaluate("Atrapa.polecenia")][-2:] == ["pauza", "wznow"]
     ids = [x["id"] for x in s.polecenia("rozpakuj")]
@@ -540,7 +624,7 @@ def bez_obietnicy_naprawy(s):
     s.wiersz("uszkodzone.szw").click()
     s.p.click("[data-akcja=sprawdz]")
     s.p.locator("#zakonczone").get_by_text("nieuszkodzone pliki").wait_for()
-    assert s.p.locator("#zakonczone .karta-dol button").count() == 0
+    assert s.p.locator("#zakonczone .karta-dol button:visible").count() == 0
 
 
 @test
@@ -688,7 +772,7 @@ def main():
     with sync_playwright() as pw:
         b = pw.chromium.launch(channel="msedge", headless=True)
         try:
-            wybrane = [t for t in TESTY if FILTR in t.__name__]
+            wybrane = [t for t in TESTY if FILTR in t.__name__ and (TYLKO is None or t.__name__ in TYLKO)]
             for t in wybrane:
                 s = None
                 try:

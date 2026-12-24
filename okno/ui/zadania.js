@@ -31,8 +31,11 @@ function wyslij(z, cmd) {
 function rysujKarte(z) {
   const c = z.cz;
   c.uchwyt = el("button", { class: "uchwyt", type: "button", "aria-label": "Zmień kolejność: przeciągnij albo użyj strzałek", title: "Przeciągnij, żeby zmienić kolejność" }, ikona("uchwyt"));
-  c.pauza = el("button", { type: "button", onclick: () => pauza(z) });
-  c.x = el("button", { type: "button", onclick: () => (CZYNNE.includes(z.stan) ? anuluj(z) : usun(z)) }, ikona("zamknij"));
+  c.pauza = przycisk("", () => pauza(z), "maly");
+  c.anuluj = przycisk("", () => anuluj(z), "maly");
+  c.anuluj.append(ikona("zamknij"), "Anuluj");
+  c.ster = el("div", { class: "karta-dol ster" }, c.pauza, c.anuluj);
+  c.x = el("button", { type: "button", title: "Usuń z listy", "aria-label": "Usuń z listy", onclick: () => usun(z) }, ikona("zamknij"));
   c.tasma = el("i", {});
   c.pasek = el("div", { class: "tasma", role: "progressbar", "aria-valuemin": 0, "aria-valuemax": 100, "aria-label": NAZWY[z.rodzaj] + " " + z.nazwa }, c.tasma);
   c.etap = el("span", {});
@@ -44,8 +47,8 @@ function rysujKarte(z) {
   c.opis.append(c.p1, c.p2, c.p3);
   c.dol = el("div", { class: "karta-dol" });
   z.el = el("li", { class: "karta" },
-    el("div", { class: "karta-gora" }, c.uchwyt, ikona(z.rodzaj === "napraw" ? "sprawdz" : z.rodzaj), el("div", { class: "karta-nazwa" }, el("b", { title: z.nazwa }, z.nazwa)), c.pauza, c.x),
-    (c.wEtapie = el("div", { class: "karta-etap" }, c.etap, c.procent)), c.pasek, c.opis, c.dol);
+    el("div", { class: "karta-gora" }, c.uchwyt, ikona(z.rodzaj === "napraw" ? "sprawdz" : z.rodzaj), el("div", { class: "karta-nazwa" }, el("b", { title: z.nazwa }, z.nazwa)), c.x),
+    (c.wEtapie = el("div", { class: "karta-etap" }, c.etap, c.procent)), c.pasek, c.opis, c.dol, c.ster);
   z.el._z = z;
   przeciaganieKarty(z);
   stanKarty(z);
@@ -56,14 +59,13 @@ function stanKarty(z) {
   z.el.classList.toggle("stoi", z.stan === "pauza" || z.stan === "czeka");
   z.el.classList.toggle("blad", z.stan === "blad");
   c.uchwyt.hidden = !czynne;
-  c.pauza.hidden = !czynne || !!z.haslo; // silnik nie ma już tego zadania
+  c.ster.hidden = !czynne;
+  c.x.hidden = czynne;
+  c.pauza.hidden = !!z.haslo; // silnik nie ma już tego zadania
   c.pasek.hidden = c.wEtapie.hidden = !czynne;
   const p = z.stan === "pauza";
-  c.pauza.replaceChildren(ikona(p ? "wznow" : "pauza"));
-  c.pauza.title = p ? "Wznów" : "Pauza";
-  c.pauza.setAttribute("aria-label", c.pauza.title);
-  c.x.title = czynne ? "Anuluj" : "Usuń z listy";
-  c.x.setAttribute("aria-label", c.x.title);
+  c.pauza.replaceChildren(ikona(p ? "wznow" : "pauza"), p ? "Wznów" : "Pauza");
+  c.pauza.title = p ? "Wznów to zadanie" : "Wstrzymaj tylko to zadanie";
   if (z.stan === "czeka") c.etap.textContent = z.powod || "Czeka na swoją kolej";
   if (p) c.etap.textContent = "Wstrzymane";
 }
@@ -107,7 +109,7 @@ function pauza(z) {
 async function anuluj(z) {
   // po błędzie hasła silnik zakończył to zadanie i na „anuluj” nie odpowie
   if (z.haslo) return zakoncz(z, { ok: false, anulowane: true });
-  z.cz.x.disabled = true;
+  z.cz.anuluj.disabled = z.cz.pauza.disabled = true;
   z.cz.etap.textContent = "Anuluję…";
   await Silnik.wyslij({ cmd: "anuluj", id: z.id }).catch(() => zakoncz(z, { ok: false, anulowane: true }));
 }
@@ -125,7 +127,7 @@ function zakoncz(z, m) {
   z.haslo = false;
   if (!m.ok && m.haslo && Silnik.dziala) return potrzebneHaslo(z, m);
   z.stan = m.ok ? "ok" : m.anulowane ? "anulowane" : "blad";
-  z.cz.x.disabled = false;
+  z.cz.anuluj.disabled = z.cz.pauza.disabled = false;
   z.cz.opis.replaceChildren();
   z.cz.dol.replaceChildren();
   $("zakonczone").prepend(z.el);

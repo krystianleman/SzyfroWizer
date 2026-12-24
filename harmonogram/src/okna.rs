@@ -19,7 +19,7 @@ extern "system" {
 }
 
 /// Szyfruje (`chron`) albo odszyfrowuje dane kluczem bieżącego użytkownika Windows.
-fn dpapi(d: &[u8], chron: bool) -> Option<Vec<u8>> {
+pub fn dpapi(d: &[u8], chron: bool) -> Option<Vec<u8>> {
     const SOL: &[u8] = b"SzyfroWizer harmonogram";
     let we = Blob { n: d.len() as u32, p: d.as_ptr() as *mut u8 };
     let sol = Blob { n: SOL.len() as u32, p: SOL.as_ptr() as *mut u8 };

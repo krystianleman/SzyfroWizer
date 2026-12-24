@@ -68,6 +68,8 @@ let kanal = null, zyje = false, zegar = 0, tik = 0;
 let zad = [];
 const grupy = {}; // grupa -> ile naraz
 const plany = [];
+const kluczTu = { jest: false, odcisk: null, kopia: false, ile: 0 };
+const nowyTu = () => { if (!kluczTu.jest) Object.assign(kluczTu, { jest: true, odcisk: "51C0-22AB-9E17-004D", ile: 1 }); };
 const wyslij = (m) => zyje && kanal?.onmessage?.(JSON.parse(JSON.stringify(m)));
 const koniec = (id, wynik) => wyslij({ typ: "koniec", id, ok: true, wynik });
 const blad = (id, t, r = {}) => wyslij({ typ: "koniec", id, ok: false, blad: t, haslo: false, anulowane: false, ...r });
@@ -76,7 +78,7 @@ function startSilnika() {
   if (zyje) return;
   zyje = true;
   zad = [];
-  setTimeout(() => wyslij({ typ: "gotowy", wersja: "0.01 (atrapa)" }), 10);
+  setTimeout(() => wyslij({ typ: "gotowy", wersja: "1.00 (atrapa)" }), 10);
   clearInterval(zegar);
   zegar = setInterval(krok, 250);
 }
@@ -95,6 +97,9 @@ function odbierz(m) {
     case "info": return koniec(m.id, { zaszyfrowane: /tajne/.test(m.archiwum), szyfry: ["XChaCha20-Poly1305"], zamki: ["Hasło (Argon2id, 256 MB)", "Klucz 7F3A-91C2-0B4E"], naprawa: 3, nazwy_ukryte: true });
     case "zamek_dodaj": case "zamek_usun": case "zmien_haslo": return zamkniete(m) ? zleHaslo(m) : koniec(m.id, {});
     case "klucz_nowy": return setTimeout(() => koniec(m.id, { prywatny: m.prywatny, publiczny: m.prywatny.replace(/klucz$/, "pub"), odcisk: "7F3A-91C2-0B4E-D85A" }), 200);
+    case "klucz_komputera": return koniec(m.id, kluczTu);
+    case "klucz_komputera_kopia": nowyTu(); kluczTu.kopia = true; return koniec(m.id, { ...kluczTu, prywatny: m.prywatny });
+    case "klucz_komputera_wczytaj": if (!m.haslo_klucza) return blad(m.id, "HASLO: plik klucza prywatnego jest chroniony hasłem", { haslo: true }); nowyTu(); kluczTu.ile++; return koniec(m.id, kluczTu);
     case "skojarzenia": return koniec(m.id, ["szw", "zip", "7z", "rar", "tar", "gz", "xz", "zst", "bz2"].map((r, i) => ({ rozszerzenie: r, nasze: i === 0, inny_program: i === 1 ? "Eksplorator Windows" : null })));
     case "harmonogram_lista": return koniec(m.id, { wpisy: plany });
     case "harmonogram_zapisz": {
@@ -110,6 +115,7 @@ function odbierz(m) {
     case "prognoza": return setTimeout(() => koniec(m.id, prognoza(m)), 350);
     case "rozpakuj": case "sprawdz": if (zamkniete(m)) return zleHaslo(m); // dalej jak zwykłe zadanie
     case "spakuj": case "zaszyfruj": case "napraw": case "harmonogram_uruchom":
+      if (m.bez_hasla === "komputer") nowyTu();
       if (m.grupa && !grupy[m.grupa]) grupy[m.grupa] = Atrapa.naraz;
       if (m.grupa && [...zad, m].filter((x) => x.grupa === m.grupa).length === m.grupa_ile) setTimeout(() => wyslij({ typ: "kolejka", grupa: m.grupa, tryb: Atrapa.naraz > 1 ? "rownolegle" : "po_kolei", naraz: Atrapa.naraz, czas: 40, czas_drugi: 95, powod: Atrapa.naraz > 1 ? "pojedyncze archiwum zajmuje jeden rdzeń" : "każde archiwum samo zajmuje cały procesor" }), 60);
       zad.push({ ...m, zrobione: 0, wszystko: Math.max(20 * MB, wpis(m.archiwum || m.wejscie?.[0] || "")?.r || 700 * MB), od: Date.now(), pauza: false });

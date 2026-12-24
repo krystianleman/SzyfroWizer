@@ -18,6 +18,8 @@ struct Rozbior<'a> {
     przepis: Vec<Kawalek>,
     /// dokąd wejście jest już opisane
     do_tad: usize,
+    /// kontrola każdego strumienia osobno, a nie tylko całości na końcu
+    scisle: bool,
 }
 
 impl Rozbior<'_> {
@@ -32,7 +34,7 @@ impl Rozbior<'_> {
         if self.wy.len() as u64 > MAX_STRUMIEN / 2 {
             return false;
         }
-        let Some((n, tekst, popr)) = rozloz(&self.we[od..]) else { return false };
+        let Some((n, tekst, popr)) = rozloz(&self.we[od..], self.scisle) else { return false };
         self.surowe(od);
         self.wy.extend_from_slice(&tekst);
         self.wy.extend_from_slice(&popr);
@@ -41,7 +43,7 @@ impl Rozbior<'_> {
         true
     }
     fn jpeg(&mut self, od: usize, koniec: usize) -> bool {
-        let Some(v) = jpeg_spakuj(&self.we[od..koniec]) else { return false };
+        let Some(v) = jpeg_spakuj(&self.we[od..koniec], self.scisle) else { return false };
         self.surowe(od);
         self.przepis.push(Kawalek::Jpeg(v.len() as u64));
         self.wy.extend_from_slice(&v);
@@ -50,7 +52,7 @@ impl Rozbior<'_> {
     }
     fn png(&mut self, od: usize) -> bool {
         let Some((koniec, dane, dl)) = idat(&self.we[od..]) else { return false };
-        let Some((n, tekst, popr)) = dane.get(2..).and_then(rozloz) else { return false };
+        let Some((n, tekst, popr)) = dane.get(2..).and_then(|d| rozloz(d, self.scisle)) else { return false };
         let ogon = &dane[2 + n..];
         self.surowe(od);
         self.wy.extend_from_slice(&dane[..2]);
@@ -63,8 +65,8 @@ impl Rozbior<'_> {
     }
 }
 
-/// Zwraca (długość strumienia, tekst, poprawki), gdy odtworzenie jest identyczne i opłacalne.
-fn rozloz(d: &[u8]) -> Option<(usize, Vec<u8>, Vec<u8>)> {
+/// Zwraca (długość strumienia, tekst, poprawki), gdy rozbiór jest opłacalny, a przy `scisle` także sprawdzony.
+fn rozloz(d: &[u8], scisle: bool) -> Option<(usize, Vec<u8>, Vec<u8>)> {
     let konf = PreflateConfig { verify_compression: false, plain_text_limit: 128 << 20, ..Default::default() };
     catch_unwind(AssertUnwindSafe(|| {
         let (r, t) = preflate_whole_deflate_stream(d, &konf).ok()?;
@@ -72,8 +74,8 @@ fn rozloz(d: &[u8]) -> Option<(usize, Vec<u8>, Vec<u8>)> {
         if n < MIN_DEFLATE || n > d.len() || r.corrections.len() > n / 4 + 64 {
             return None;
         }
-        let z = recreate_whole_deflate_stream(&t, &r.corrections).ok()?;
-        (z == d[..n]).then_some((n, t, r.corrections))
+        let dobrze = !scisle || recreate_whole_deflate_stream(&t, &r.corrections).ok()? == d[..n];
+        dobrze.then_some((n, t, r.corrections))
     }))
     .ok()
     .flatten()
@@ -82,12 +84,12 @@ fn rozloz(d: &[u8]) -> Option<(usize, Vec<u8>, Vec<u8>)> {
 fn cechy() -> EnabledFeatures {
     EnabledFeatures { max_processor_threads: 1, max_partitions: 1, ..EnabledFeatures::compat_lepton_vector_write() }
 }
-fn jpeg_spakuj(d: &[u8]) -> Option<Vec<u8>> {
+fn jpeg_spakuj(d: &[u8], scisle: bool) -> Option<Vec<u8>> {
     catch_unwind(AssertUnwindSafe(|| {
         let mut v = std::io::Cursor::new(Vec::new());
         lepton_jpeg::encode_lepton(&mut std::io::Cursor::new(d), &mut v, &cechy(), &SingleThreadPool {}).ok()?;
         let v = v.into_inner();
-        (v.len() < d.len() && jpeg_rozpakuj(&v).ok()? == d).then_some(v)
+        (v.len() < d.len() && (!scisle || jpeg_rozpakuj(&v).ok()? == d)).then_some(v)
     }))
     .ok()
     .flatten()
@@ -138,11 +140,17 @@ fn crc(d: &[u8]) -> u32 {
 }
 
 /// `None` = nic do zyskania, zapisz plik bez zmian.
+/// Wynik zawsze przechodzi kontrolę całości. Gdy ta zawiedzie, drugie podejście sprawdza każdy strumień i pomija wadliwe.
 pub fn rozbierz(we: &[u8]) -> Option<(Vec<u8>, Vec<Kawalek>)> {
     if we.len() < 200 || we.len() > MAX_PLIK {
         return None;
     }
-    let mut r = Rozbior { we, wy: Vec::with_capacity(we.len()), przepis: vec![], do_tad: 0 };
+    [false, true].into_iter().find_map(|scisle| proba(we, scisle).transpose()).and_then(Result::ok)
+}
+
+/// `Ok(None)` = kontrola całości nie wyszła, `Err` = nie ma czego rozbierać.
+fn proba(we: &[u8], scisle: bool) -> Result<Option<(Vec<u8>, Vec<Kawalek>)>, ()> {
+    let mut r = Rozbior { we, wy: Vec::with_capacity(we.len()), przepis: vec![], do_tad: 0, scisle };
     if we.starts_with(&[0xFF, 0xD8, 0xFF]) {
         r.jpeg(0, we.len());
     }
@@ -203,11 +211,12 @@ pub fn rozbierz(we: &[u8]) -> Option<(Vec<u8>, Vec<Kawalek>)> {
         i = if trafione { r.do_tad } else { i + 1 };
     }
     if r.przepis.is_empty() {
-        return None;
+        return Err(());
     }
     r.surowe(we.len());
     // ostatnia kontrola całości; po niej przepis jest pewny
-    (r.wy.len() as u64 <= MAX_STRUMIEN && zloz(&r.wy, &r.przepis, we.len()).ok()? == we).then_some((r.wy, r.przepis))
+    let dobrze = r.wy.len() as u64 <= MAX_STRUMIEN && zloz(&r.wy, &r.przepis, we.len()).is_ok_and(|w| w == we);
+    Ok(dobrze.then_some((r.wy, r.przepis)))
 }
 
 fn znajdz(d: &[u8], co: &[u8]) -> Option<usize> {

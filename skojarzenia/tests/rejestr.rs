@@ -97,7 +97,10 @@ fn pelne_cofniecie() {
         }
         assert!(t.m.stan().iter().all(|s| s.nasze && s.inny_program.is_none()));
         assert_ne!(zrzut(&t.k), przed);
+        // odinstalowanie jednej kopii programu nie rusza wpisów drugiej
+        assert!(t.m.wskazuja(&exe()) && !t.m.wskazuja(&exe().with_file_name("inny.exe")));
         t.m.cofnij().unwrap();
+        assert!(!t.m.wskazuja(&exe()));
         assert_eq!(zrzut(&t.k), przed);
         t.m.cofnij().unwrap(); // drugie cofnięcie niczego nie psuje
         assert_eq!(zrzut(&t.k), przed);

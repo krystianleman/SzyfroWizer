@@ -20,6 +20,10 @@ pub struct Podsumowanie {
     pub bledy: Vec<String>,
 }
 
+/// Pliki do tej wielkości składa równolegle najwyżej tylu pomocników bloku.
+const MALY: u64 = 4 << 20;
+const MAX_POMOCNIKOW: usize = 8;
+
 #[derive(Default)]
 struct Stan {
     cel: Option<PathBuf>,
@@ -184,10 +188,12 @@ pub(crate) fn przebieg(a: &Archiwum, idx: &Indeks, kl: Option<&Klucze>, cel: Opt
     let mut kolejka: Vec<usize> = (0..idx.bloki.len()).filter(|i| !w_bloku[*i].is_empty()).collect();
     kolejka.sort_by_key(|i| idx.bloki[*i].poz);
     pr.postep.etap(etap, kolejka.iter().map(|i| idx.bloki[*i].rozm).sum());
-    let ram = kolejka.iter().map(|i| silniki::ram_odczyt(&idx.bloki[*i])).max().unwrap_or(0) + (8 << 20);
+    let ram = kolejka.iter().map(|i| silniki::ram_odczyt(&idx.bloki[*i])).max().unwrap_or(0) + (8 << 20) + MAX_POMOCNIKOW as u64 * MALY;
     let _rez = pr.reg.rezerwuj(ram, &pr.st).ok_or(ANULOWANO)?;
     let st_rez = pr.st.podrzedne();
     let nast = AtomicUsize::new(0);
+    // dodatkowe wątki do małych plików, wspólne dla wszystkich bloków
+    let pomocnicy = AtomicUsize::new(pr.reg.watki());
     let bledy = Mutex::new(vec![]);
     let przerwij = Mutex::new(None);
     let uzyte = Mutex::new(uzyte);
@@ -311,11 +317,11 @@ pub(crate) fn przebieg(a: &Archiwum, idx: &Indeks, kl: Option<&Klucze>, cel: Opt
             Ok(d)
         })();
         pr.dalej()?;
-        for &(nr, w_pliku, od, dl) in &w_bloku[i] {
+        let zapisz = |&(nr, w_pliku, od, dl): &(usize, u64, u64, u64)| {
             let p = &idx.pliki[nr];
             let mut st = stany[nr].lock().unwrap();
             if st.zly {
-                continue;
+                return;
             }
             let w = match &d {
                 Err(e) => Err(e.clone()),
@@ -353,7 +359,34 @@ pub(crate) fn przebieg(a: &Archiwum, idx: &Indeks, kl: Option<&Klucze>, cel: Opt
             if let Err(e) = w {
                 popsuty(nr, &mut st, e);
             }
-        }
+        };
+        // składanie wnętrza (DOCX, PDF, PNG) liczy kilka wątków; zwykłe pliki po kolei, bo równoległe
+        // tworzenie wielu plików wstrzymuje ochrona Windows (pomiar: 2 razy wolniej)
+        let (male, duze): (Vec<_>, Vec<_>) = w_bloku[i].iter().partition(|z| { let p = &idx.pliki[z.0]; !p.przepis.is_empty() && p.rozm <= MALY && p.strumien() <= 8 * MALY });
+        let chce = male.len().saturating_sub(1).min(MAX_POMOCNIKOW);
+        let mut pomoc = 0;
+        let _ = pomocnicy.try_update(SeqCst, SeqCst, |w| {
+            pomoc = chce.min(w);
+            Some(w - pomoc)
+        });
+        let kolejny = AtomicUsize::new(0);
+        let petla = || {
+            while let Some(z) = male.get(kolejny.fetch_add(1, SeqCst)) {
+                if !pr.reg.bramka(&pr.st) {
+                    break;
+                }
+                zapisz(z);
+            }
+        };
+        std::thread::scope(|s| {
+            for _ in 0..pomoc {
+                s.spawn(petla);
+            }
+            petla();
+        });
+        pomocnicy.fetch_add(pomoc, SeqCst);
+        pr.dalej()?;
+        duze.iter().for_each(zapisz);
         Ok(())
     };
     let robotnik = |nr: usize| loop {
@@ -423,7 +456,7 @@ pub fn sprawdz(p: &Path, d: &Dostep, pr: &Praca) -> Wynik<serde_json::Value> {
     }
     let mut zle = false;
     let mut pelny = false;
-    if a.nag.krypto.is_none() || !d.pusty() {
+    if a.nag.krypto.as_ref().is_none_or(|k| k.jest_czym_otworzyc(d)) {
         let kl = a.klucze(d)?;
         match a.indeks(kl.as_ref()) {
             Ok((i, zapasowy)) => {

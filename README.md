@@ -13,11 +13,18 @@ SzyfroWizer to archiwizer w stylu 7-Zipa, który oprócz pakowania porządnie sz
 
 **Szyfrowanie.** 11 szyfrów, m.in. XChaCha20-Poly1305, AES-256-GCM, AEGIS-256 i Serpent, pojedynczo albo w kaskadzie. Archiwum zamykasz hasłem, dodatkowym plikiem-kluczem lub kluczem publicznym. Nazwy plików też są ukryte.
 
+**Szyfrowanie bez hasła.** Do wyboru są dwa sposoby:
+
+- *Tylko ten komputer*: program sam tworzy klucz i trzyma go pod ochroną Windows. Archiwa otwierają się bez pytania na Twoim koncie, a na innym komputerze potrzebna jest kopia klucza. Zapisz ją od razu (Klucze → Ten komputer), bo bez niej awaria dysku zamknie te archiwa na zawsze.
+- *Każdy, kto ma SzyfroWizera*: wygoda, a nie ochrona. Klucz leży w samym archiwum, więc nie używaj tego do poufnych plików.
+
 **Naprawa.** Do archiwum można dołożyć dane naprawcze (3, 10 lub 25%). Gdy dysk lub pendrive uszkodzi część pliku, program odtworzy ją z zapasu.
 
 **Automatyczne kopie.** Codziennie, co tydzień albo co miesiąc, także przy zamkniętym oknie. Nowe archiwum zastępuje stare dopiero wtedy, gdy przejdzie test odczytu. Może też trzymać kilka ostatnich wersji.
 
 **Wiele archiwów naraz.** Upuść na okno kilka archiwów, a program sam sprawdzi, czy szybciej będzie równolegle, czy po kolei. Na koniec może przenieść je do Kosza, ale tylko po pełnym rozpakowaniu ze zgodnymi sumami kontrolnymi.
+
+**Zadania pod kontrolą.** Każde zadanie ma własne przyciski Pauza i Anuluj. Wstrzymane oddaje procesor pozostałym, a anulowane nie zostawia po sobie niedokończonych plików.
 
 **Spokój dla komputera.** Regulator pilnuje procesora i pamięci. Gdy uruchomisz coś innego, SzyfroWizer zwalnia.
 
@@ -48,17 +55,20 @@ Zrzuty pokazują interfejs z przykładowymi danymi.
 
 ## Instalacja
 
-1. Pobierz `SzyfroWizer_0.01.zip` z [wydań](../../releases/latest).
-2. Rozpakuj cały folder w miejsce, w którym możesz zapisywać, na przykład `D:\SzyfroWizer`.
-3. Uruchom `SzyfroWizer.exe`.
+Na stronie [wydań](../../releases/latest) są dwie wersje tego samego programu:
 
-Potrzebny jest 64-bitowy Windows 10 lub 11 ze składnikiem Microsoft Edge WebView2 (w Windows 11 jest od razu). Program nie ma płatnego certyfikatu wydawcy, więc przy pierwszym uruchomieniu Windows może pokazać ostrzeżenie SmartScreen. Czy paczka jest oryginalna, sprawdzisz [podpisem](#podpis-paczki).
+- **Instalator** `SzyfroWizer_1.00_instalator.exe`. Instaluje program dla bieżącego użytkownika, bez uprawnień administratora. W trakcie wybierasz, które archiwa mają się otwierać w SzyfroWizerze (SZW, ZIP, 7z, RAR, TAR i pokrewne) i czy dodać polecenia do menu prawego przycisku. Odinstalowanie przywraca poprzednie programy.
+- **Wersja przenośna** `SzyfroWizer_1.00.zip`. Rozpakuj cały folder w miejsce, w którym możesz zapisywać, na przykład `D:\SzyfroWizer`, i uruchom `SzyfroWizer.exe`. Skojarzenia i menu włączysz w ustawieniach programu.
 
-Po przeniesieniu folderu programu w inne miejsce zadania harmonogramu trzeba wyłączyć i włączyć ponownie.
+Jeśli dane rozszerzenie ma już wybrany program, Windows poprosi o potwierdzenie zmiany przy otwieraniu pliku albo w Ustawieniach. Żaden program nie może tego zrobić za Ciebie.
+
+Potrzebny jest 64-bitowy Windows 10 lub 11 ze składnikiem Microsoft Edge WebView2 (w Windows 11 jest od razu). Program nie ma płatnego certyfikatu wydawcy, więc przy pierwszym uruchomieniu Windows może pokazać ostrzeżenie SmartScreen. Czy pobrany plik jest oryginalny, sprawdzisz [podpisem](#podpis-paczki).
+
+Po przeniesieniu folderu wersji przenośnej w inne miejsce zadania harmonogramu trzeba wyłączyć i włączyć ponownie.
 
 ## Podpis paczki
 
-Każde wydanie jest podpisane kluczem Ed25519 autora. Obok paczki leży `SzyfroWizer_podpis.txt`: wersja, adres wydań, suma SHA-256 i podpis. Klucz publiczny:
+Każde wydanie jest podpisane kluczem Ed25519 autora. Obok paczki leży `SzyfroWizer_podpis.txt`, a obok instalatora `SzyfroWizer_instalator_podpis.txt`. W środku są: wersja, adres wydań, suma SHA-256 i podpis. Klucz publiczny:
 
 ```text
 nTX0iWYyMRj+GNrhadB+L5FgKtO6PBmP0bq6WKvO4SY=
@@ -67,18 +77,19 @@ nTX0iWYyMRj+GNrhadB+L5FgKtO6PBmP0bq6WKvO4SY=
 Najprostsza kontrola to porównanie sumy z trzecim wierszem tego pliku (PowerShell):
 
 ```powershell
-Get-FileHash SzyfroWizer_0.01.zip -Algorithm SHA256
+Get-FileHash SzyfroWizer_1.00_instalator.exe -Algorithm SHA256
 ```
 
-Pełne sprawdzenie podpisu (Python z biblioteką `cryptography`, oba pliki w jednym folderze):
+Pełne sprawdzenie podpisu (Python z biblioteką `cryptography`, oba pliki w jednym folderze; dla wersji przenośnej wpisz nazwy zip i `SzyfroWizer_podpis.txt`):
 
 ```python
 import base64, hashlib
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
+plik, podpis_pliku = "SzyfroWizer_1.00_instalator.exe", "SzyfroWizer_instalator_podpis.txt"
 klucz = "nTX0iWYyMRj+GNrhadB+L5FgKtO6PBmP0bq6WKvO4SY="
-wersja, _, suma, podpis = open("SzyfroWizer_podpis.txt", encoding="utf-8").read().split()
-sha = hashlib.sha256(open("SzyfroWizer_0.01.zip", "rb").read()).hexdigest()
+wersja, _, suma, podpis = open(podpis_pliku, encoding="utf-8").read().split()
+sha = hashlib.sha256(open(plik, "rb").read()).hexdigest()
 assert suma == "sha256:" + sha, "inna suma"
 Ed25519PublicKey.from_public_bytes(base64.b64decode(klucz)).verify(
     base64.b64decode(podpis.removeprefix("ed25519:")), f"SzyfroWizer|{wersja}|{sha}".encode())
@@ -87,7 +98,7 @@ print("Podpis prawidłowy")
 
 ## Wyniki
 
-Zmierzone na wersji 0.01, procesor Ryzen 5 220, bez danych naprawczych:
+Rozmiary i szybkość zmierzone na wersji 0.01, procesor Ryzen 5 220, bez danych naprawczych:
 
 | Dane | 7z -mx9 | Poziom 10 | Poziom 12 | Szybkość poziomu 12 |
 |---|---:|---:|---:|---:|
@@ -100,10 +111,11 @@ Poziomy 10–12 są powolne także przy rozpakowywaniu i sięgają po 1–2 GB p
 
 ## Zanim zaczniesz
 
-To pierwsza wersja, więc ważne pliki trzymaj też poza archiwum.
+Program jest młody, więc ważne pliki trzymaj też poza archiwum.
 
-- **Prognoza czasu i rozmiaru jest jeszcze niedokładna.** W pomiarach trafiała w podany przedział w około 40% prób.
+- **Prognoza to przedział, nie obietnica.** W 96 próbach na 8 zestawach plików wynik mieścił się w podanym przedziale: rozmiar w 86%, czas pakowania w 92%, czas rozpakowania w 98% prób. Te same zestawy oglądaliśmy, wybierając sposób liczenia, więc na innych danych trafność może być nieco niższa. Najczęściej myli się przy zdjęciach i grafice: archiwum bywa mniejsze, niż zapowiada program. Pomiar na jednym komputerze.
 - **Zapomnianego hasła nie da się odzyskać.** Nie ma tylnej furtki.
+- Archiwów zaszyfrowanych „Każdy, kto ma SzyfroWizera” nie otworzy wersja 0.01. Pozostałe archiwa działają w obu wersjach.
 - Szyfry pochodzą ze sprawdzonych bibliotek, ale całość nie przeszła niezależnego audytu bezpieczeństwa.
 - Twofish, także w potrójnej kaskadzie, jest wielokrotnie wolniejszy od pozostałych szyfrów.
 
@@ -113,6 +125,7 @@ To pierwsza wersja, więc ważne pliki trzymaj też poza archiwum.
 
 ```text
 szw spakuj kopia.szw D:\Dokumenty --poziom 6 --szyfr xchacha20 --haslo -
+szw spakuj kopia.szw D:\Dokumenty --bez-hasla komputer
 szw rozpakuj kopia.szw D:\Odzyskane
 szw sprawdz kopia.szw
 szw napraw uszkodzona.szw naprawiona.szw
@@ -130,7 +143,7 @@ cd okno\src-tauri
 cargo build --release
 ```
 
-Skopiuj `szw.exe` obok `SzyfroWizer.exe` i `WebView2Loader.dll`. Testy silnika: `cargo test --release`. Porównania z 7-Zipem szukają go w `C:\Program Files\7-Zip`; inne miejsce poda zmienna `SZW_7ZIP`, a gdy programu nie ma, testy je pomijają.
+Skopiuj `szw.exe` obok `SzyfroWizer.exe` i `WebView2Loader.dll`. Instalator składa Inno Setup 6: `ISCC /DWersja=1.00 /DProgram=FOLDER_PROGRAMU instalator\instalator.iss`. Testy silnika: `cargo test --release`. Porównania z 7-Zipem szukają go w `C:\Program Files\7-Zip`; inne miejsce poda zmienna `SZW_7ZIP`, a gdy programu nie ma, testy je pomijają.
 
 | Folder | Co zawiera |
 |---|---|
@@ -143,6 +156,7 @@ Skopiuj `szw.exe` obok `SzyfroWizer.exe` i `WebView2Loader.dll`. Testy silnika: 
 | `skojarzenia` | wpisy w Eksploratorze |
 | `cli` | `szw.exe`: wiersz poleceń i silnik okna |
 | `okno` | okno programu (Tauri 2, HTML, CSS, JavaScript) |
+| `instalator` | skrypt instalatora (Inno Setup 6) |
 
 ## Licencje
 
@@ -154,4 +168,4 @@ Program powstał z pomocą Claude (Anthropic).
 
 ---
 
-**In English:** SzyfroWizer is a Windows archiver with a Polish interface: strong compression, authenticated encryption, repairable archives and scheduled backups. It creates SZW, ZIP, 7z and TAR archives and extracts RAR as well. Version 0.01 is an early release.
+**In English:** SzyfroWizer is a Windows archiver with a Polish interface: strong compression, authenticated encryption, repairable archives and scheduled backups. It creates SZW, ZIP, 7z and TAR archives and extracts RAR as well. The current version is 1.00.

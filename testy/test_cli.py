@@ -2,12 +2,14 @@
 # Użycie: py -3.12 testy\test_cli.py [szw.exe] [nazwa_testu...]
 import hashlib, json, os, queue, random, shutil, subprocess, sys, tempfile, threading, time, traceback
 from pathlib import Path
+import wersja
 
 ARG = sys.argv[1:]
 SZW = ARG.pop(0) if ARG and ARG[0].lower().endswith('.exe') else str(Path(__file__).parents[1] / 'target/release/szw.exe')
 SIEDEM = os.environ.get('SZW_7ZIP') or r'C:\Program Files\7-Zip\7z.exe'
 BAZA = Path(tempfile.gettempdir()) / 'szw_testy/cli' / str(os.getpid())
 UKRYTE = 0x08000000
+os.environ['SZW_DANE'] = str(BAZA / 'dane_uzytkownika')  # klucz tego komputera nie trafia do prawdziwego profilu
 
 
 def szw(*a, ok=True, wej=None):
@@ -43,7 +45,7 @@ class Serwer:
         s.p = subprocess.Popen([exe or SZW, 'serwer'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, creationflags=UKRYTE, env={**os.environ, **env})
         s.wsz, s.k = [], queue.Queue()
         threading.Thread(target=s._czytaj, daemon=True).start()
-        assert s.czekaj(lambda w: w['typ'] == 'gotowy')['wersja'] == '0.01'
+        assert s.czekaj(lambda w: w['typ'] == 'gotowy')['wersja'] == wersja.NUMER
 
     def _czytaj(s):
         for w in s.p.stdout:
@@ -397,6 +399,84 @@ def test_harmonogram_windows(f):
         subprocess.run(['powershell', '-NoProfile', '-Command', f"$s=New-Object -ComObject Schedule.Service;$s.Connect();$s.GetFolder('\\').DeleteFolder('{folder}',0)"], capture_output=True, creationflags=UKRYTE)
 
 
+def test_bez_hasla(f):
+    d = dane(f / 'we')
+    wzor = odcisk(d)
+    def inny(nazwa):  # drugi komputer albo konto: osobny folder danych użytkownika
+        return {**os.environ, 'SZW_DANE': str(f / nazwa)}
+    def u(srodowisko, *a, ok=True):
+        r = subprocess.run([SZW, *map(str, a), '--json'], capture_output=True, creationflags=UKRYTE, timeout=300, env=srodowisko)
+        w = json.loads(r.stdout.decode('utf-8').strip().splitlines()[-1])
+        assert w['ok'] == ok, (a, w)
+        return w['wynik'] if ok else w
+    a, b, c = inny('a'), inny('b'), inny('c')
+    # 1. klucz komputera: powstaje sam, otwiera bez pytania, na innym komputerze trzeba klucza
+    assert u(a, 'klucz-komputera') == {'jest': False, 'odcisk': None, 'kopia': False, 'ile': 0}
+    k = f / 'komputer.szw'
+    u(a, 'spakuj', k, d, '--bez-hasla', 'komputer', '--poziom', 1)
+    s = u(a, 'klucz-komputera')
+    assert s['jest'] and not s['kopia'] and s['ile'] == 1
+    i = u(a, 'info', k)
+    assert i['zaszyfrowane'] and not i['otwarte'] and i['nazwy_ukryte'] and i['zamki'] == ['Klucz prywatny ' + s['odcisk']], i
+    u(a, 'rozpakuj', k, f / 'wy1')
+    assert odcisk(f / 'wy1' / 'we') == wzor
+    assert u(a, 'sprawdz', k)['pelny'] and u(a, 'lista', k)['wpisy']
+    for cmd in (['rozpakuj', k, f / 'nic'], ['lista', k]):
+        w = u(b, *cmd, ok=False)
+        assert w['haslo'] and 'klucz' in w['blad'], w
+    assert u(b, 'sprawdz', k)['pelny'] is False
+    assert not u(b, 'klucz-komputera')['jest'], 'samo otwieranie nie tworzy klucza'
+    # 2. klucz nie leży jawnie na dysku
+    plik = f / 'a/klucze_komputera.json'
+    assert b'SzyfroWizer - klucz' not in plik.read_bytes()
+    # 3. kopia: działa jako zwykły klucz i po wczytaniu na innym komputerze, także obok jego własnego
+    kop = f / 'kopia.szwklucz'
+    assert u(a, 'klucz-komputera-kopia', kop, '--haslo-klucza', 'kop-1')['kopia'] and kop.is_file()
+    u(a, 'klucz-komputera-kopia', kop, ok=False)  # istniejącej kopii nie nadpisuje
+    u(b, 'rozpakuj', k, f / 'wy2', '--klucz', kop, '--haslo-klucza', 'kop-1')
+    assert odcisk(f / 'wy2' / 'we') == wzor
+    u(b, 'spakuj', f / 'b.szw', d, '--bez-hasla', 'komputer', '--poziom', 1)
+    wlasny = u(b, 'klucz-komputera')['odcisk']
+    assert u(b, 'klucz-komputera-wczytaj', kop, '--haslo-klucza', 'zle', ok=False)['haslo']
+    s2 = u(b, 'klucz-komputera-wczytaj', kop, '--haslo-klucza', 'kop-1')
+    assert s2['ile'] == 2 and s2['odcisk'] == wlasny
+    u(b, 'rozpakuj', k, f / 'wy3')
+    u(b, 'rozpakuj', f / 'b.szw', f / 'wy4')
+    assert u(b, 'klucz-komputera-wczytaj', kop, '--haslo-klucza', 'kop-1')['ile'] == 2
+    # 4. uszkodzony plik kluczy: błąd zamiast nowego klucza, a hasła dalej działają
+    dobry = plik.read_bytes()
+    plik.write_bytes(dobry[:100])
+    u(a, 'spakuj', f / 'x.szw', d, '--bez-hasla', 'komputer', ok=False)
+    assert plik.read_bytes() == dobry[:100] and not (f / 'x.szw').exists()
+    u(a, 'spakuj', f / 'h.szw', d, '--haslo', 'abc', '--sila', 0, '--poziom', 1)
+    u(a, 'rozpakuj', f / 'h.szw', f / 'wy5', '--haslo', 'abc')
+    assert 'hasło' in u(a, 'lista', f / 'h.szw', ok=False)['blad']
+    plik.write_bytes(dobry)
+    # 5. otwarte: każdy otworzy, dane w pliku są zaszyfrowane
+    o = f / 'otwarte.szw'
+    (d / 'znak.txt').write_text('ZNACZNIK-JAWNY' * 20, 'utf-8')
+    u(a, 'zaszyfruj', o, d, '--bez-hasla', 'otwarte')
+    assert u(c, 'info', o)['otwarte'] and b'ZNACZNIK-JAWNY' not in o.read_bytes() and b'znak.txt' not in o.read_bytes()
+    u(c, 'rozpakuj', o, f / 'wy6')
+    assert odcisk(f / 'wy6' / 'we') == odcisk(d) and u(c, 'sprawdz', o)['pelny']
+    assert not (f / 'c').exists(), 'otwarte archiwum nie potrzebuje klucza komputera'
+    # 6. pomyłki: hasło obok otwartego, zły sposób, obcy format; nic nie powstaje po cichu bez szyfrowania
+    for arg in (['--bez-hasla', 'otwarte', '--haslo', 'x'], ['--bez-hasla', 'cokolwiek'], ['--bez-hasla', 'komputer', '--format', 'zip']):
+        u(a, 'spakuj', f / 'zle.szw', d, *arg, ok=False)
+        assert not (f / 'zle.szw').exists()
+    # 7. hasło i klucz komputera razem: wystarczy jedno
+    u(a, 'spakuj', f / 'oba.szw', d, '--bez-hasla', 'komputer', '--haslo', 'abc', '--sila', 0, '--poziom', 1)
+    u(a, 'rozpakuj', f / 'oba.szw', f / 'wy7')
+    u(c, 'rozpakuj', f / 'oba.szw', f / 'wy8', '--haslo', 'abc')
+    # 8. równoległy pierwszy start daje jeden wspólny klucz
+    e = inny('e')
+    pr = [subprocess.Popen([SZW, 'spakuj', str(f / f'r{n}.szw'), str(d), '--bez-hasla', 'komputer', '--poziom', '0'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=UKRYTE, env=e) for n in range(4)]
+    assert [p.wait(120) for p in pr] == [0] * 4
+    assert u(e, 'klucz-komputera')['ile'] == 1
+    for n in range(4):
+        u(e, 'lista', f / f'r{n}.szw')
+
+
 if __name__ == '__main__':
     zle = 0
     for n, t in list(globals().items()):
@@ -411,4 +491,6 @@ if __name__ == '__main__':
             except Exception:
                 zle += 1
                 print(f'FAIL {n} (pliki: {f})\n{traceback.format_exc()[-1800:]}', flush=True)
+    if not zle:
+        shutil.rmtree(BAZA, ignore_errors=True)
     sys.exit(1 if zle else 0)

@@ -5,13 +5,13 @@ import { okienko, pole, poleHasla, poleSciezki, segmenty, zakladki, zapytajO, no
 import { ocenHaslo } from "./haslo.js";
 import { zlec, trwa } from "./zadania.js";
 import { opcja } from "./rozpakuj.js";
-import { nowaPara } from "./klucze.js";
+import { nowaPara, stanKlucza } from "./klucze.js";
 import { poleTerminu } from "./termin.js";
 
 export const DOMYSLNE = {
   format: "szw", poziom: 6, duplikaty: true, wnetrze: true, filtry: true, slownik_mb: 0, watki: 0, ram_mb: 0,
   naprawa: 3, test_po: true, czesci_mb: 0,
-  szyfr: "", kdf: "argon2id", sila: 1, ukryj_nazwy: true, zamykanie: "haslo",
+  szyfr: "", kdf: "argon2id", sila: 1, ukryj_nazwy: true, zamykanie: "haslo", bez: "komputer",
 };
 const FORMATY = [
   ["szw", "SZW: najmocniejszy, z naprawą i szyfrowaniem", ".szw"], ["zip", "ZIP: otworzy każdy komputer", ".zip"], ["7z", "7z: mocny i popularny", ".7z"],
@@ -177,7 +177,8 @@ export async function oknoPakowania(pliki, { rodzaj = "spakuj", ustawienia = nul
     if (obcy()) { prognoza = null; rysujTabele(); podsumuj(); return; }
     notaPrognozy.textContent = "Liczę prognozę na próbkach plików…";
     podsumuj();
-    const p = Silnik.zapytaj({ cmd: "prognoza", wejscie, naprawa: u.naprawa, szyfr: u.szyfr, wnetrze: u.wnetrze && !szyfrowanie, test_po: u.test_po, slownik_mb: u.slownik_mb });
+    const p = Silnik.zapytaj({ cmd: "prognoza", wejscie, naprawa: u.naprawa, szyfr: u.szyfr, wnetrze: u.wnetrze && !szyfrowanie, test_po: u.test_po, slownik_mb: u.slownik_mb,
+      kdf: u.zamykanie === "haslo" || u.zamykanie === "oba" ? u.kdf : "", sila: u.sila });
     idPrognozy = p.id;
     try {
       const w = await p;
@@ -215,29 +216,42 @@ export async function oknoPakowania(pliki, { rodzaj = "spakuj", ustawienia = nul
   const czescHaslo = el("div", { class: "zakladka" }, el("div", { class: "rzad" }, pole("Hasło", haslo.el), pole("Powtórz hasło", haslo2.el)), sila);
   const czescPlik = pole("Plik-klucz (dodatkowo)", plikKlucz.el, "Dowolny plik wymagany razem z hasłem. Bez niego archiwum się nie otworzy.");
   const czescKlucz = el("div", { class: "zakladka" }, pole("Klucz", klucz.el, "Klucz prywatny (.szwklucz) otworzy archiwum bez hasła. Do samego zamknięcia wystarczy publiczny (.szwpub), także cudzy: wtedy otworzy je tylko właściciel klucza."), poleHaslaKlucza,
-    el("div", {}, przycisk("Utwórz nową parę kluczy…", () => nowaPara((p) => { klucz.we.value = p; klucz.we.dispatchEvent(new Event("input")); }), "maly")));
+    el("div", {}, przycisk("Utwórz nowy zestaw kluczy…", () => nowaPara((p) => { klucz.we.value = p; klucz.we.dispatchEvent(new Event("input")); }), "maly")));
   if (plan) { plikKlucz.we.value = u.plik_klucz || ""; klucz.we.value = u.klucze?.[0] || ""; klucz.we.dispatchEvent(new Event("input")); }
-  const zamykanie = segmenty("Czym zamknąć", [["haslo", "Hasłem"], ["klucz", "Kluczem"], ["oba", "Hasłem i kluczem"]], u.zamykanie, (v) => { u.zamykanie = v; pokazZamykanie(); });
+  const zamykanie = segmenty("Czym zamknąć", [["haslo", "Hasłem"], ["klucz", "Kluczem"], ["oba", "Hasłem i kluczem"], ["bez", "Bez hasła"]], u.zamykanie, (v) => { u.zamykanie = v; pokazZamykanie(); odswiezPrognoze(300); });
+  // bez hasła: klucz tego komputera albo zamek otwarty dla każdego
+  const grupaBez = noweIdPola(), kluczTu = stanKlucza();
+  const czescBez = el("div", { class: "zakladka" }, el("div", { role: "radiogroup", "aria-label": "Kto otworzy archiwum bez hasła" }, [
+    ["komputer", "Tylko ten komputer", "Archiwum otworzy się samo na tym koncie Windows. Gdzie indziej potrzebna będzie kopia klucza."],
+    ["otwarte", "Każdy, kto ma SzyfroWizera", "Wygodne, ale to nie jest ochrona: klucz leży w samym archiwum."],
+  ].map(([v, t, o]) => el("label", { class: "wybor" }, el("input", { type: "radio", name: grupaBez, value: v, checked: u.bez === v, onchange: () => { u.bez = v; pokazZamykanie(); } }), el("span", {}, t, el("small", {}, o))))), kluczTu.el);
   const notaOba = el("p", { class: "pomoc" }, "Archiwum otworzy hasło albo klucz, wystarczy jedno z nich.");
-  const notaPlanu = el("p", { class: "pomoc" }, "Najbezpieczniej wybrać klucz publiczny (.szwpub): program nie przechowuje wtedy żadnego hasła. Hasło zapisze zaszyfrowane przez Windows, odczyta je tylko to konto na tym komputerze.", plan?.ma_haslo && " Puste pole hasła oznacza: bez zmian.");
+  const notaPlanu = el("p", { class: "pomoc" }, "Najbezpieczniej wybrać klucz publiczny (.szwpub): program nie przechowuje wtedy żadnego hasła. „Bez hasła, tylko ten komputer” też go nie wymaga. Hasło program zapisze zaszyfrowane przez Windows, odczyta je tylko to konto na tym komputerze.", plan?.ma_haslo && " Puste pole hasła oznacza: bez zmian.");
   notaPlanu.hidden = !plan;
   const zaawSzyfr = el("details", {}, el("summary", {}, "Zaawansowane"), el("div", { class: "zakladka" }, warstwy,
     el("div", { class: "siatka" },
-      pole("Zamiana hasła na klucz", lista([["argon2id", "Argon2id (zalecane)"], ["scrypt", "scrypt"], ["pbkdf2", "PBKDF2-SHA-512"]], u.kdf, (v) => (u.kdf = v))),
-      pole("Siła tej zamiany", lista([[0, "Szybka"], [1, "Normalna"], [2, "Mocna, wolniejsze otwieranie"]], u.sila, (v) => (u.sila = +v)))),
+      pole("Zamiana hasła na klucz", lista([["argon2id", "Argon2id (zalecane)"], ["scrypt", "scrypt"], ["pbkdf2", "PBKDF2-SHA-512"]], u.kdf, (v) => { u.kdf = v; odswiezPrognoze(300); })),
+      pole("Siła tej zamiany", lista([[0, "Szybka"], [1, "Normalna"], [2, "Mocna, wolniejsze otwieranie"]], u.sila, (v) => { u.sila = +v; odswiezPrognoze(300); }))),
     zaznacz(u.ukryj_nazwy, "Ukryj nazwy plików", "Bez hasła nie widać nawet spisu.", (v) => (u.ukryj_nazwy = v)).el));
   const notaObcy = el("p", { class: "pomoc" });
   const ostrzezenie = el("p", { class: "nota" }, "Zapomnianego hasła ani zgubionego klucza nie da się odzyskać. Zapisz je w bezpiecznym miejscu.");
-  const doZamkniecia = el("div", { class: "zakladka" }, zamykanie.el, notaPlanu, notaOba, czescHaslo, czescPlik, czescKlucz, ostrzezenie, zaawSzyfr);
+  const doZamkniecia = el("div", { class: "zakladka" }, zamykanie.el, notaPlanu, notaOba, czescHaslo, czescPlik, czescKlucz, czescBez, ostrzezenie, zaawSzyfr);
   const zSzyfr = el("div", { class: "zakladka" }, kafle, notaObcy, doZamkniecia);
 
   function pokazZamykanie() {
     const o = obcy(), z = o ? "haslo" : u.zamykanie;
     zamykanie.el.hidden = zaawSzyfr.hidden = czescPlik.hidden = o;
-    if (!o) czescPlik.hidden = z === "klucz";
+    if (!o) czescPlik.hidden = z === "klucz" || z === "bez";
     notaOba.hidden = z !== "oba";
-    czescHaslo.hidden = z === "klucz";
-    czescKlucz.hidden = z === "haslo";
+    czescHaslo.hidden = z === "klucz" || z === "bez";
+    czescKlucz.hidden = z === "haslo" || z === "bez";
+    czescBez.hidden = z !== "bez";
+    const otwarte = z === "bez" && u.bez === "otwarte";
+    kluczTu.el.hidden = otwarte;
+    if (z === "bez" && !otwarte) kluczTu.wczytaj();
+    ostrzezenie.textContent = otwarte ? "Nie używaj tego do poufnych plików. Archiwum otworzy każdy, komu je dasz albo kto je znajdzie."
+      : z === "bez" ? "Bez kopii klucza awaria dysku lub ponowna instalacja Windows zamknie te archiwa na zawsze."
+      : "Zapomnianego hasła ani zgubionego klucza nie da się odzyskać. Zapisz je w bezpiecznym miejscu.";
   }
   function ustawSzyfr(v, bezPrognozy) {
     u.szyfr = v;
@@ -353,15 +367,16 @@ export async function oknoPakowania(pliki, { rodzaj = "spakuj", ustawienia = nul
     blad.textContent = "";
     const o = obcy(), sposob = o ? "haslo" : u.zamykanie;
     const zostaje = plan?.ma_haslo && plan.ustawienia?.szyfr && plan.ustawienia.zamykanie === u.zamykanie;
-    const zam = { haslo: "", plik_klucz: "", klucze: [], haslo_klucza: "" };
+    const zam = { haslo: "", plik_klucz: "", klucze: [], haslo_klucza: "", bez_hasla: "" };
     if (u.szyfr) {
-      if (sposob !== "klucz") {
+      if (sposob === "bez") zam.bez_hasla = u.bez;
+      if (sposob === "haslo" || sposob === "oba") {
         zam.plik_klucz = o ? "" : plikKlucz.we.value.trim();
         if (!haslo.we.value && !zam.plik_klucz && !zostaje) return zle("szyfr", "Wpisz hasło.", haslo.we);
         if (haslo.we.value !== haslo2.we.value) return zle("szyfr", "Hasła się różnią. Wpisz to samo hasło dwa razy.", haslo2.we);
         zam.haslo = haslo.we.value;
       }
-      if (sposob !== "haslo") {
+      if (sposob === "klucz" || sposob === "oba") {
         const k = klucz.we.value.trim();
         if (!/\.szw(klucz|pub)$/i.test(k)) return zle("szyfr", "Wskaż plik klucza .szwklucz lub .szwpub.", klucz.we);
         zam.klucze = [k];
@@ -388,6 +403,7 @@ export async function oknoPakowania(pliki, { rodzaj = "spakuj", ustawienia = nul
     }
     const uk = { ...u };
     delete uk.zamykanie;
+    delete uk.bez;
     if (!u.szyfr) uk.ukryj_nazwy = false;
     if (o) uk.naprawa = 0;
     if (!szyfrowanie) pamietaj("pakowanie", { ...u, szyfr: "" });

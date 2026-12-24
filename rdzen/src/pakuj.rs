@@ -11,7 +11,7 @@ use std::sync::{mpsc, Mutex};
 use szyfry::{Klucze, Krypto};
 
 const MB: usize = 1 << 20;
-const PARTIA: usize = 64 * MB;
+pub(crate) const PARTIA: usize = 64 * MB;
 const CDC: (usize, usize, usize) = (16 << 10, 64 << 10, 256 << 10);
 
 pub struct Opcje {
@@ -116,6 +116,15 @@ pub fn zbierz(wejscie: &[PathBuf], bez: &[PathBuf]) -> Wynik<(Vec<Wejscie>, Vec<
     Ok((w, pom))
 }
 
+/// Podobne pliki obok siebie: foldery, potem rodzaj danych, rozszerzenie i nazwa.
+pub(crate) fn ustaw_kolejnosc(pliki: &mut [Wejscie]) {
+    pliki.sort_by_cached_key(|p| {
+        let n = p.nazwa.to_lowercase();
+        let roz = n.rsplit('/').next().and_then(|x| x.rsplit_once('.')).map(|x| x.1.to_string()).unwrap_or_default();
+        (!p.folder, klasa(&p.nazwa), roz, n)
+    });
+}
+
 /// Nieużywana nazwa obok pliku docelowego.
 pub fn tymczasowy(cel: &Path) -> PathBuf {
     // licznik: wątki pytające w tej samej chwili dostają różne nazwy
@@ -191,7 +200,7 @@ impl Skladacz<'_> {
     }
 }
 
-fn fragmenty(d: &[u8], duplikaty: bool) -> Vec<(usize, Option<[u8; 32]>)> {
+pub(crate) fn fragmenty(d: &[u8], duplikaty: bool) -> Vec<(usize, Option<[u8; 32]>)> {
     if !duplikaty {
         return d.chunks(CDC.2).map(|c| (c.len(), None)).collect();
     }
@@ -213,7 +222,8 @@ pub fn dobierz(poziom: u8, slownik_mb: usize, razem: u64, watki: usize) -> Ustaw
     let mut u = silniki::ustawienia(poziom, slownik_mb);
     if slownik_mb == 0 {
         let min = match poziom {
-            5..=8 => 32 * MB,
+            // poziom 4 w jednym bloku był wolniejszy i słabszy od 5
+            4..=8 => 32 * MB,
             10 | 11 => 16 * MB,
             12 => 32 * MB,
             _ => u.blok,
@@ -238,11 +248,7 @@ pub fn pakuj(wejscie: &[PathBuf], cel: &Path, op: Opcje, pr: &Praca) -> Wynik<Po
     if pliki.is_empty() {
         return blad("nie ma czego pakować");
     }
-    pliki.sort_by_cached_key(|p| {
-        let n = p.nazwa.to_lowercase();
-        let roz = n.rsplit('/').next().and_then(|x| x.rsplit_once('.')).map(|x| x.1.to_string()).unwrap_or_default();
-        (!p.folder, klasa(&p.nazwa), roz, n)
-    });
+    ustaw_kolejnosc(&mut pliki);
     let wynik = zapisz_archiwum(&tmp, &pliki, pominiete, op, pr, &cel);
     if wynik.is_err() {
         let _ = std::fs::remove_file(&tmp);

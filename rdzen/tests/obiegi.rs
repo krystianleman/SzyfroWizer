@@ -310,3 +310,54 @@ fn tysiac_uszkodzen() {
     println!("naprawione {naprawione}/1000, jasne odmowy {odmowy}/60");
     std::fs::remove_dir_all(f).unwrap();
 }
+
+/// Liczby wzorcowe policzył niezależny model w Pythonie, na którym dobierano stałe prognozy.
+#[test]
+fn rachunek_prognozy_jak_wzorzec() {
+    use rdzen::prognoza::{rachunek, Korekta, Pomiary, Probka, Rodzaj, Zakres};
+    use rdzen::silniki::Klasa::*;
+    const MB: usize = 1 << 20;
+    let rodz = |n: usize, x: f64| {
+        let poziomy = (0..13u32).map(|p| {
+            let f = p as f64;
+            let probka = Probka {
+                n: if p < 4 { n } else { MB }, stosunek: x / (1.0 + 0.1 * f), pak: 1e-9 * f * f, odczyt: 1e-9 * if p < 10 { f } else { f * f },
+                wzorzec: if p < 4 { 0.0 } else { x * 0.8 }, p5: if p > 5 { (x * 0.7, 3e-8, 4e-9) } else { (0.0, 0.0, 0.0) },
+            };
+            if p == 0 { Probka { stosunek: 1.0, ..Default::default() } } else { probka }
+        }).collect();
+        let w = x > 0.5;
+        Rodzaj { rozrost: if w { 1.5 } else { 1.0 }, rozbior: if w { 2e-8 } else { 0.0 }, skladanie: if w { 5e-8 } else { 0.0 }, n, wzorce: [(16 * MB, x * 0.78), (40 * MB, x * 0.7)].into(), poziomy }
+    };
+    let pm = Pomiary {
+        rodzaje: [(0, rodz(40 * MB, 0.3)), (2, rodz(18 * MB, 0.6))].into(), otwarcie: 2e-4, szyfr: 1e-9, kdf: 0.5, blad_okien: 0.01, strumien: 59 * MB,
+        bloki5: vec![(0, 0, 16 * MB, 0.2, 4e-8, 5e-9), (0, 32 * MB, 8 * MB, 0.25, 5e-8, 6e-9)], ..Default::default()
+    };
+    let m = MB as u64;
+    let pliki = [(Tekst, 30 * m), (Tekst, 20 * m), (Tekst, 0), (Obraz, 3 * m), (Obraz, 9 * m), (Niescisliwe, m)];
+    let koszty = [(3, (5.0 * MB as f64, 0.1, 0.2))].into();
+    let licz = |p: usize, ile: usize| {
+        let blok = pakuj::dobierz(p as u8, 0, 63 * m, 12).blok;
+        rachunek(&pliki, &koszty, &pm, &Zakres { poziom: p, blok, watki: 12, watki_pak: ile, watki_odczyt: ile, szyfr: true, naprawa: 3, test_po: true })
+    };
+    for (p, rozmiar, czas, odczyt, q) in [
+        (0, 67254900.81434274, 0.33552736786435183, 0.47114252960259667, 1.0018844514658647),
+        (2, 23342852.814342726, 1.3033056399979224, 1.4247861403250814, 1.0192336537365094),
+        (4, 18458822.12121901, 1.6764723137711572, 1.443130537048598, 1.072067767643566),
+        (5, 18781756.15719557, 1.5316140639217237, 1.1865383813961659, 1.0264052478821886),
+        (7, 16771048.030252952, 2.795659225464071, 1.488846654081748, 1.0666427554929823),
+        (11, 13151613.14160497, 3.7208131838609084, 2.4006679322613844, 1.0877522004369495),
+    ] {
+        let s = licz(p, 12);
+        for (x, y) in [(s.rozmiar, rozmiar), (s.czas, czas), (s.odczyt, odczyt), (s.przedzialy(p)[0].1 / s.rozmiar, q)] {
+            assert!((x / y - 1.0).abs() < 1e-9, "poziom {p}: {x} zamiast {y}");
+        }
+        assert!(licz(p, 1).czas >= s.czas, "mniej wątków nie może przyspieszać");
+    }
+    // poprawki zapisane przez starszy model prognozy są pomijane
+    let stare = r#"{"czas":[1,1,1,1,1,1,1,1,1,1,1,1,1],"rozmiar":[1,1,1,1,1,1,1,1,1,1,1,1,1],"prob":[0,0,0,0,0,0,0,0,0,0,0,0,0]}"#;
+    assert!(!serde_json::from_str::<Korekta>(stare).unwrap().poprawna());
+    let mut k = Korekta::default();
+    k.ucz(6, 2.0);
+    assert!(k.poprawna() && serde_json::from_str::<Korekta>(&serde_json::to_string(&k).unwrap()).unwrap().poprawna());
+}

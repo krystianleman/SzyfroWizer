@@ -3,10 +3,10 @@ use super::*;
 const SZYBKI: Kdf = Kdf::Argon2id { mib: 8, przebiegi: 1, watki: 1 };
 
 fn d(h: &str) -> Dostep {
-    Dostep { haslo: h.into(), plik_klucz: None, prywatny: None }
+    Dostep { haslo: h.into(), plik_klucz: None, prywatny: None, komputer: vec![] }
 }
 fn kl(p: &KluczPrywatny) -> Dostep {
-    Dostep { haslo: String::new(), plik_klucz: None, prywatny: Some(p.clone()) }
+    Dostep { haslo: String::new(), plik_klucz: None, prywatny: Some(p.clone()), komputer: vec![] }
 }
 fn na_haslo(dostep: &Dostep) -> NowyZamek<'_> {
     NowyZamek::Haslo { kdf: SZYBKI, dostep }
@@ -89,10 +89,10 @@ fn hasla_i_zmiana_hasla() {
         for zle in [d("zazolc"), d("")] {
             assert!(odmowa(&kr, &zle).starts_with("HASLO:"));
         }
-        let nowe = Dostep { haslo: "nowe".into(), plik_klucz: Some([9; 32]), prywatny: None };
+        let nowe = Dostep { haslo: "nowe".into(), plik_klucz: Some([9; 32]), prywatny: None, komputer: vec![] };
         let n = kr.zmien_haslo(&stare, &nowe).unwrap();
         otwiera(&n, &nowe, &c);
-        let inny_plik = Dostep { haslo: "nowe".into(), plik_klucz: Some([8; 32]), prywatny: None };
+        let inny_plik = Dostep { haslo: "nowe".into(), plik_klucz: Some([8; 32]), prywatny: None, komputer: vec![] };
         for zle in [d("nowe"), stare.clone(), inny_plik] {
             assert!(odmowa(&n, &zle).starts_with("HASLO:"));
         }
@@ -102,7 +102,7 @@ fn hasla_i_zmiana_hasla() {
 
 #[test]
 fn sam_plik_klucz() {
-    let plik = Dostep { haslo: String::new(), plik_klucz: Some([5; 32]), prywatny: None };
+    let plik = Dostep { haslo: String::new(), plik_klucz: Some([5; 32]), prywatny: None, komputer: vec![] };
     let (kr, k) = Krypto::nowe(w1(), &[na_haslo(&plik)]).unwrap();
     let c = k.szyfruj(1, b"tajne dane".to_vec()).unwrap();
     otwiera(&kr, &plik, &c);
@@ -173,11 +173,11 @@ fn haslo_i_klucz_naraz() {
     otwiera(&kr, &h, &c);
     otwiera(&kr, &kl(&p), &c);
     // jedno dobre wystarcza, nawet gdy drugie jest złe
-    otwiera(&kr, &Dostep { haslo: "złe".into(), plik_klucz: None, prywatny: Some(p.clone()) }, &c);
-    otwiera(&kr, &Dostep { haslo: "hasło".into(), plik_klucz: None, prywatny: Some(q.clone()) }, &c);
+    otwiera(&kr, &Dostep { haslo: "złe".into(), plik_klucz: None, prywatny: Some(p.clone()), komputer: vec![] }, &c);
+    otwiera(&kr, &Dostep { haslo: "hasło".into(), plik_klucz: None, prywatny: Some(q.clone()), komputer: vec![] }, &c);
     // zbędny plik-klucz nie przeszkadza zamkowi na samo hasło
-    otwiera(&kr, &Dostep { haslo: "hasło".into(), plik_klucz: Some([1; 32]), prywatny: None }, &c);
-    assert!(kr.otworz(&Dostep { haslo: "złe".into(), plik_klucz: None, prywatny: Some(q) }).is_err());
+    otwiera(&kr, &Dostep { haslo: "hasło".into(), plik_klucz: Some([1; 32]), prywatny: None, komputer: vec![] }, &c);
+    assert!(kr.otworz(&Dostep { haslo: "złe".into(), plik_klucz: None, prywatny: Some(q), komputer: vec![] }).is_err());
 
     // właściciel klucza może ustawić nowe hasło bez starego
     let n = kr.zmien_haslo(&kl(&p), &d("nowe")).unwrap();
@@ -507,4 +507,47 @@ fn szybkosc() {
         let r = mierz(&|x| k.odszyfruj(1, x).unwrap(), &c);
         println!("{o:<20}{s:>14.0}{r:>14.0}");
     }
+}
+
+// ---------- bez hasła ----------
+
+#[test]
+fn zamek_otwarty_otwiera_sie_sam() {
+    let (k, kl0) = Krypto::nowe(w1(), &[NowyZamek::Otwarty]).unwrap();
+    let c = kl0.szyfruj(1, b"tajne dane".to_vec()).unwrap();
+    let k: Krypto = serde_json::from_str(&json(&k)).unwrap();
+    assert!(k.otwarte() && k.jest_czym_otworzyc(&d("")));
+    otwiera(&k, &d(""), &c);
+    otwiera(&k, &d("cokolwiek"), &c);
+    // podmiana warstw albo opakowania: uszkodzenie, a nie pytanie o hasło
+    let mut z = k.clone();
+    z.warstwy = czytaj_kaskade("xchacha20").unwrap();
+    assert!(!odmowa(&z, &d("")).starts_with("HASLO"));
+    let mut z = k.clone();
+    if let Zamek::Otwarty { klucz, .. } = &mut z.zamki[0] {
+        klucz[0] ^= 1;
+    }
+    assert!(!odmowa(&z, &d("")).starts_with("HASLO"));
+    assert!(k.dodaj_zamek(&d(""), NowyZamek::Otwarty).is_err());
+    // zamiana na hasło: nowy zamek, potem usunięcie otwartego
+    let h = k.dodaj_zamek(&d(""), na_haslo(&d("nowe"))).unwrap().usun_zamek(&d(""), 0).unwrap();
+    assert!(!h.otwarte() && odmowa(&h, &d("")).starts_with("HASLO"));
+    otwiera(&h, &d("nowe"), &c);
+}
+
+#[test]
+fn klucz_komputera_bez_pytania() {
+    let (p, q) = (KluczPrywatny::generuj().unwrap(), KluczPrywatny::generuj().unwrap());
+    let (k, kl0) = Krypto::nowe(w1(), &[NowyZamek::Klucz(&p.publiczny())]).unwrap();
+    let c = kl0.szyfruj(1, b"tajne dane".to_vec()).unwrap();
+    let tu = |v: Vec<KluczPrywatny>| Dostep { haslo: String::new(), plik_klucz: None, prywatny: None, komputer: v };
+    otwiera(&k, &tu(vec![q.clone(), p.clone()]), &c);
+    otwiera(&k, &kl(&p), &c);
+    // obcy komputer pyta o klucz, zamiast twierdzić, że podano zły
+    let o = odmowa(&k, &tu(vec![q.clone()]));
+    assert!(o.starts_with("HASLO") && o.contains("podaj klucz prywatny"), "{o}");
+    assert!(!k.jest_czym_otworzyc(&tu(vec![q.clone()])) && !k.otwarte());
+    // klucz komputera nie zmienia komunikatu przy archiwum na hasło
+    let (h, _) = Krypto::nowe(w1(), &[na_haslo(&d("a"))]).unwrap();
+    assert_eq!(odmowa(&h, &tu(vec![q])), odmowa(&h, &d("")));
 }

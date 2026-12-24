@@ -21,6 +21,8 @@ pub struct Dostep {
     pub haslo: String,
     pub plik_klucz: Option<[u8; 32]>,
     pub prywatny: Option<KluczPrywatny>,
+    /// klucze zapisane na tym komputerze: próbowane same, bez pytania i bez wzmianki w komunikatach
+    pub komputer: Vec<KluczPrywatny>,
 }
 
 impl Drop for Dostep {
@@ -38,6 +40,9 @@ impl Dostep {
     }
     fn bez_hasla(&self) -> bool {
         self.haslo.is_empty() && self.plik_klucz.is_none()
+    }
+    fn klucz(&self, odcisk: &str) -> Option<&KluczPrywatny> {
+        self.prywatny.iter().chain(&self.komputer).find(|p| p.odcisk() == odcisk)
     }
     /// Sekret dla zamka; None, gdy brakuje części, której ten zamek wymaga.
     fn sekret(&self, z_plikiem: bool) -> Option<Zeroizing<Vec<u8>>> {
@@ -80,12 +85,25 @@ pub enum Zamek {
         #[serde(with = "b64")]
         klucz: [u8; 48],
     },
+    /// Bez tajemnicy: klucz opakowania wynika z samego nagłówka, więc archiwum otworzy każdy.
+    Otwarty {
+        #[serde(with = "b64")]
+        nonce: [u8; 24],
+        #[serde(with = "b64")]
+        klucz: [u8; 48],
+    },
+}
+
+/// Klucz opakowania zamka otwartego; jawny z założenia.
+fn kek_otwarty(nonce: &[u8; 24]) -> Glowny {
+    Zeroizing::new(blake3::derive_key("SzyfroWizer 2026 zamek otwarty dla kazdego v1", nonce))
 }
 
 #[derive(Clone, Copy)]
 pub enum NowyZamek<'a> {
     Haslo { kdf: Kdf, dostep: &'a Dostep },
     Klucz(&'a KluczPubliczny),
+    Otwarty,
 }
 
 /// Pola oddzielone długością, żeby różne opisy nigdy nie dały tych samych bajtów.
@@ -136,6 +154,7 @@ impl Zamek {
                 let o: String = odcisk.chars().filter(|c| c.is_ascii_hexdigit() || *c == '-').take(39).collect();
                 format!("Klucz prywatny {o}")
             }
+            Zamek::Otwarty { .. } => "Otwarty: archiwum otworzy każdy, bez hasła".into(),
         }
     }
 
@@ -158,6 +177,10 @@ impl Zamek {
                 dopisz(&mut v, mlkem);
                 dopisz(&mut v, nonce);
             }
+            Zamek::Otwarty { nonce, .. } => {
+                dopisz(&mut v, b"otwarty");
+                dopisz(&mut v, nonce);
+            }
         }
         Ok(v)
     }
@@ -178,10 +201,14 @@ impl Zamek {
                 let z = Zamek::Klucz { odcisk: p.odcisk(), x25519: s.x25519, mlkem: s.mlkem, nonce: losowe()?, klucz: [0; 48] };
                 (z, kek)
             }
+            NowyZamek::Otwarty => {
+                let nonce = losowe()?;
+                (Zamek::Otwarty { nonce, klucz: [0; 48] }, kek_otwarty(&nonce))
+            }
         };
         let aad = z.aad(warstwy)?;
         match &mut z {
-            Zamek::Haslo { nonce, klucz, .. } | Zamek::Klucz { nonce, klucz, .. } => {
+            Zamek::Haslo { nonce, klucz, .. } | Zamek::Klucz { nonce, klucz, .. } | Zamek::Otwarty { nonce, klucz } => {
                 *klucz = zapakuj(&kek, nonce, glowny, &aad)?;
             }
         }
@@ -195,13 +222,18 @@ impl Zamek {
                 Some(s) => (kdf.licz(&s, sol)?, nonce, klucz),
                 None => return Ok(None),
             },
-            Zamek::Klucz { odcisk, x25519, mlkem, nonce, klucz } => match &d.prywatny {
-                Some(p) if p.odcisk() == *odcisk => {
+            Zamek::Klucz { odcisk, x25519, mlkem, nonce, klucz } => match d.klucz(odcisk) {
+                Some(p) => {
                     let s = Szyfrogramy { x25519: *x25519, mlkem: mlkem.clone() };
                     (p.otworz(&s)?, nonce, klucz)
                 }
-                _ => return Ok(None),
+                None => return Ok(None),
             },
+            Zamek::Otwarty { nonce, klucz } => {
+                // nie ma tu złego hasła, jest tylko uszkodzenie
+                let g = odpakuj(&kek_otwarty(nonce), nonce, klucz, &self.aad(warstwy)?);
+                return g.map(Some).ok_or_else(|| "opis szyfrowania jest uszkodzony".to_string());
+            }
         };
         Ok(odpakuj(&kek, nonce, klucz, &self.aad(warstwy)?))
     }
@@ -210,7 +242,17 @@ impl Zamek {
     fn dotyczy(&self, d: &Dostep) -> bool {
         match self {
             Zamek::Haslo { plik_klucz, .. } => d.sekret(*plik_klucz).is_some(),
-            Zamek::Klucz { odcisk, .. } => d.prywatny.as_ref().is_some_and(|p| p.odcisk() == *odcisk),
+            Zamek::Klucz { odcisk, .. } => d.klucz(odcisk).is_some(),
+            Zamek::Otwarty { .. } => false,
+        }
+    }
+
+    /// Otwiera się bez podawania czegokolwiek: zamek otwarty albo klucz tego komputera.
+    fn sam(&self, d: &Dostep) -> bool {
+        match self {
+            Zamek::Haslo { .. } => false,
+            Zamek::Klucz { odcisk, .. } => d.komputer.iter().any(|p| p.odcisk() == *odcisk),
+            Zamek::Otwarty { .. } => true,
         }
     }
 
@@ -263,6 +305,9 @@ impl Krypto {
                 return blad("ten klucz już otwiera archiwum");
             }
         }
+        if matches!(n, NowyZamek::Otwarty) && self.otwarte() {
+            return blad("archiwum już otwiera się bez hasła");
+        }
         self.zamki.push(Zamek::nowy(n, &self.warstwy, glowny)?);
         Ok(())
     }
@@ -275,13 +320,22 @@ impl Krypto {
         Ok(blake3::keyed_hash(&k, &v))
     }
 
+    /// Czy jest co próbować: użytkownik coś podał albo któryś zamek otwiera się sam.
+    pub fn jest_czym_otworzyc(&self, d: &Dostep) -> bool {
+        !d.pusty() || self.zamki.iter().any(|z| z.sam(d))
+    }
+    /// Każdy otworzy to archiwum, więc szyfrowanie go nie chroni.
+    pub fn otwarte(&self) -> bool {
+        self.zamki.iter().any(|z| matches!(z, Zamek::Otwarty { .. }))
+    }
+
     /// Klucz główny i numer zamka, który zadziałał.
     fn glowny(&self, d: &Dostep) -> Wynik<(Glowny, usize)> {
         self.sprawdz_warstwy()?;
         if self.zamki.is_empty() || self.zamki.len() > MAX_ZAMKOW {
             return blad("nieprawidłowa lista zamków");
         }
-        if d.pusty() {
+        if !self.jest_czym_otworzyc(d) {
             return blad(self.czego_brakuje());
         }
         // najpierw klucze prywatne (ułamek milisekundy), potem wolne z założenia hasła
@@ -368,7 +422,7 @@ impl Krypto {
                 _ => return blad("archiwum ma kilka haseł; podaj to, które chcesz zmienić"),
             }
         } else {
-            let samo_haslo = Dostep { haslo: stare.haslo.clone(), plik_klucz: stare.plik_klucz, prywatny: None };
+            let samo_haslo = Dostep { haslo: stare.haslo.clone(), plik_klucz: stare.plik_klucz, prywatny: None, komputer: vec![] };
             self.glowny(&samo_haslo)?
         };
         let Zamek::Haslo { kdf, .. } = &self.zamki[nr] else {

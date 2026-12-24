@@ -31,6 +31,8 @@ pub struct Polecenie {
     pub klucz: String,
     pub klucze: Vec<String>,
     pub haslo_klucza: String,
+    /// "" | "komputer" (klucz tego komputera) | "otwarte" (otworzy każdy)
+    pub bez_hasla: String,
     pub ukryj_nazwy: bool,
     pub slownik_mb: usize,
     pub watki: usize,
@@ -61,7 +63,7 @@ impl Default for Polecenie {
         Polecenie {
             cmd: s(), id: s(), wejscie: vec![], archiwum: s(), cel: s(), format: "szw".into(), poziom: 6, duplikaty: true, wnetrze: true,
             filtry: true, naprawa: 3, szyfr: s(), kdf: "argon2id".into(), sila: 1, haslo: s(), plik_klucz: s(), klucz: s(), klucze: vec![],
-            haslo_klucza: s(), ukryj_nazwy: true, slownik_mb: 0, watki: 0, ram_mb: 0, test_po: true, czesci_mb: 0, wybrane: None,
+            haslo_klucza: s(), bez_hasla: s(), ukryj_nazwy: true, slownik_mb: 0, watki: 0, ram_mb: 0, test_po: true, czesci_mb: 0, wybrane: None,
             kolizja: "nazwa".into(), po_sukcesie: s(), grupa: s(), grupa_ile: 0, nowe_haslo: s(), nowy_klucz: s(), nr: 0, prywatny: s(),
             ids: vec![], rozszerzenia: vec![], wlacz: true, okno_exe: s(),
             hid: s(), wpis: None, zachowaj_haslo: false,
@@ -117,6 +119,7 @@ impl Polecenie {
         if !self.klucz.is_empty() {
             d.prywatny = Some(prywatny(&self.klucz, &self.haslo_klucza)?);
         }
+        d.komputer = crate::komputer::wszystkie();
         Ok(d)
     }
     fn haslo(&self) -> Option<&str> {
@@ -127,6 +130,14 @@ impl Polecenie {
     }
     fn krypto(&self) -> Wynik<Option<(Krypto, szyfry::Klucze)>> {
         let jest_dostep = !self.haslo.is_empty() || !self.plik_klucz.is_empty() || !self.klucze.is_empty();
+        match self.bez_hasla.as_str() {
+            "" | "komputer" => {}
+            // hasło obok zamka otwartego niczego by nie chroniło
+            "otwarte" if jest_dostep => return blad("archiwum otwarte dla każdego nie może mieć hasła ani klucza"),
+            "otwarte" => {}
+            x => return blad(format!("nieznany sposób bez hasła: {x}")),
+        }
+        let jest_dostep = jest_dostep || !self.bez_hasla.is_empty();
         if self.szyfr.is_empty() && !jest_dostep {
             return Ok(None);
         }
@@ -134,9 +145,18 @@ impl Polecenie {
             return blad("HASLO: szyfrowanie wymaga hasła, pliku-klucza albo klucza prywatnego lub publicznego");
         }
         let w = czytaj_kaskade(if self.szyfr.is_empty() { "xchacha20" } else { &self.szyfr })?;
-        let publiczne = self.klucze.iter().map(|k| publiczny(k, &self.haslo_klucza)).collect::<Wynik<Vec<_>>>()?;
+        let mut publiczne = self.klucze.iter().map(|k| publiczny(k, &self.haslo_klucza)).collect::<Wynik<Vec<_>>>()?;
+        if self.bez_hasla == "komputer" {
+            let k = crate::komputer::aktywny()?.publiczny();
+            if !publiczne.contains(&k) {
+                publiczne.push(k);
+            }
+        }
         let mut zamki: Vec<NowyZamek> = publiczne.iter().map(NowyZamek::Klucz).collect();
-        let d = Dostep { haslo: self.haslo.clone(), plik_klucz: if self.plik_klucz.is_empty() { None } else { Some(skrot_pliku(&self.plik_klucz)?) }, prywatny: None };
+        let d = Dostep { haslo: self.haslo.clone(), plik_klucz: if self.plik_klucz.is_empty() { None } else { Some(skrot_pliku(&self.plik_klucz)?) }, prywatny: None, komputer: vec![] };
+        if self.bez_hasla == "otwarte" {
+            zamki.push(NowyZamek::Otwarty);
+        }
         if !d.pusty() {
             zamki.push(NowyZamek::Haslo { kdf: Kdf::wybierz(&self.kdf, self.sila)?, dostep: &d });
         }
@@ -170,8 +190,8 @@ fn wszystkie_czesci(p: &Path) -> Vec<PathBuf> {
 pub struct Pamiec {
     pub korekta: Mutex<Korekta>,
     plik: Option<PathBuf>,
-    /// ostatnia prognoza: wejście i środki przedziałów (czas, rozmiar)
-    ostatnia: Mutex<Option<(Vec<String>, String, Vec<(f64, f64)>)>>,
+    /// ostatnia prognoza: wejście i środki przedziałów czasu
+    ostatnia: Mutex<Option<(Vec<String>, String, Vec<f64>)>>,
 }
 impl Pamiec {
     pub fn wczytaj() -> Pamiec {
@@ -189,9 +209,9 @@ impl Pamiec {
         if w.sekundy < 1.0 || !p.test_po {
             return;
         }
-        let (c, r) = s[p.poziom.min(12) as usize];
+        let c = s[p.poziom.min(12) as usize];
         let mut k = self.korekta.lock().unwrap();
-        k.ucz(p.poziom, w.sekundy / c, w.po as f64 / r);
+        k.ucz(p.poziom, w.sekundy / c);
         if let (Some(f), Ok(j)) = (&self.plik, serde_json::to_vec(&*k)) {
             let _ = std::fs::write(f, j);
         }
@@ -207,6 +227,7 @@ fn info(a: &Archiwum) -> Value {
             format!("{n}-{}", w.bity)
         }).collect::<Vec<_>>()).unwrap_or_default(),
         "zamki": k.map(|k| k.zamki.iter().map(|z| z.opis()).collect::<Vec<_>>()).unwrap_or_default(),
+        "otwarte": k.is_some_and(|k| k.otwarte()),
         "naprawa": a.nag.naprawa.map_or(0, |n| n.procent),
         "nazwy_ukryte": a.nag.nazwy_ukryte,
     })
@@ -229,6 +250,9 @@ fn spakuj_obcy(p: &Polecenie, pr: &Praca) -> Wynik<Value> {
     let t = std::time::Instant::now();
     if !p.klucze.is_empty() || !p.plik_klucz.is_empty() {
         return blad("klucze działają tylko w formacie .szw");
+    }
+    if !p.bez_hasla.is_empty() {
+        return blad("szyfrowanie bez hasła działa tylko w formacie .szw");
     }
     let f = format(&p.format)?;
     let cel = std::path::absolute(&p.cel).map_err(|e| e.to_string())?;
@@ -338,6 +362,11 @@ fn nowy_plik(p: &Path, tresc: &str) -> Wynik<()> {
         .map_err(|e| format!("nie mogę zapisać „{}”: {e}", p.display()))
 }
 
+fn stan_klucza() -> Wynik<Value> {
+    let s = crate::komputer::stan()?;
+    Ok(json!({"jest": s.odcisk.is_some(), "odcisk": s.odcisk, "kopia": s.kopia, "ile": s.ile}))
+}
+
 /// Spis leży obok programu; Windows uruchamia okno (bez konsoli), a gdy go nie ma, sam silnik.
 fn harmonogram() -> Wynik<harmonogram::Harmonogram> {
     let ja = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -419,11 +448,26 @@ pub fn wykonaj(p: &Polecenie, pr: &Praca, pam: &Pamiec) -> Wynik<Value> {
             nowy_plik(&publ, &k.publiczny().zapisz())?;
             Ok(json!({"prywatny": pryw, "publiczny": publ, "odcisk": k.publiczny().odcisk()}))
         }
+        "klucz_komputera" => stan_klucza(),
+        "klucz_komputera_kopia" => {
+            let cel = PathBuf::from(&p.prywatny).with_extension("szwklucz");
+            crate::komputer::kopia(|k| nowy_plik(&cel, &k.zapisz(Some(p.haslo_klucza.as_str()).filter(|h| !h.is_empty()))?))?;
+            let mut s = stan_klucza()?;
+            s["prywatny"] = json!(cel);
+            Ok(s)
+        }
+        "klucz_komputera_wczytaj" => {
+            crate::komputer::dodaj(&prywatny(&p.prywatny, &p.haslo_klucza)?)?;
+            stan_klucza()
+        }
         "prognoza" => {
-            let op = prognoza::Opcje { naprawa: p.naprawa, warstwy: if p.szyfr.is_empty() { vec![] } else { czytaj_kaskade(&p.szyfr)? }, wnetrze: p.wnetrze, test_po: p.test_po, slownik_mb: p.slownik_mb };
+            // bez hasła i dla samego klucza nie ma zamiany hasła na klucz
+            let z_haslem = !p.szyfr.is_empty() && p.bez_hasla.is_empty() && p.klucze.is_empty() && !p.kdf.is_empty();
+            let kdf = if z_haslem { Some(Kdf::wybierz(&p.kdf, p.sila)?) } else { None };
+            let op = prognoza::Opcje { naprawa: p.naprawa, warstwy: if p.szyfr.is_empty() { vec![] } else { czytaj_kaskade(&p.szyfr)? }, kdf, wnetrze: p.wnetrze, test_po: p.test_po, slownik_mb: p.slownik_mb };
             let kor = pam.korekta.lock().unwrap().clone();
             let w = prognoza::licz(&p.wejscia(), &op, &kor, pr)?;
-            let s = w.poziomy.iter().map(|x| ((x.czas_min * x.czas_max).sqrt(), (x.rozmiar_min + x.rozmiar_max) as f64 / 2.0)).collect();
+            let s = w.poziomy.iter().map(|x| x.srodek).collect();
             *pam.ostatnia.lock().unwrap() = Some((p.wejscie.clone(), Pamiec::klucz(p), s));
             serde_json::to_value(w).map_err(|e| e.to_string())
         }
@@ -431,6 +475,15 @@ pub fn wykonaj(p: &Polecenie, pr: &Praca, pam: &Pamiec) -> Wynik<Value> {
         "skojarz" => skojarzenia::ustaw(&p.rozszerzenia, Path::new(&p.okno_exe)).map(|_| json!({})),
         "odkojarz" => skojarzenia::cofnij().map(|_| json!({})),
         "menu" => skojarzenia::menu(p.wlacz, Path::new(&p.okno_exe)).map(|_| json!({})),
+        // przed usunięciem plików; wpisy drugiej, przenośnej kopii programu zostają
+        "odinstaluj" => {
+            let zadan = harmonogram()?.usun_wszystkie();
+            let nasze = skojarzenia::wskazuja(Path::new(&p.okno_exe));
+            if nasze {
+                skojarzenia::cofnij()?;
+            }
+            Ok(json!({"zadan": zadan?, "skojarzenia": nasze}))
+        }
         "harmonogram_lista" => harmonogram()?.lista(),
         "harmonogram_zapisz" => {
             let w = serde_json::from_value(p.wpis.clone().ok_or("brak opisu zadania")?).map_err(|e| format!("nieczytelny opis zadania: {e}"))?;

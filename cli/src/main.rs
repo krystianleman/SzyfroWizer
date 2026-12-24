@@ -1,5 +1,6 @@
 //! szw.exe: SzyfroWizer w wierszu poleceń i silnik okna (`szw serwer`).
 mod kolejka;
+mod komputer;
 mod polecenia;
 mod serwer;
 mod system;
@@ -10,11 +11,12 @@ use serde_json::{json, Map, Value};
 use std::process::ExitCode;
 use std::sync::atomic::Ordering::Relaxed;
 
-pub const WERSJA: &str = "0.01";
-const POMOC: &str = "SzyfroWizer 0.01
+pub const WERSJA: &str = "1.00";
+const POMOC: &str = "SzyfroWizer 1.00
 
 szw spakuj ARCHIWUM PLIK...        --poziom 0-12 (6)  --naprawa 0-100 (3)  --format szw|zip|7z|tar|tar.gz|tar.xz|tar.zst
                                    --szyfr NAZWA  --haslo H  --plik-klucz P  --klucz P (.szwklucz lub .szwpub, można powtarzać)
+                                   --bez-hasla komputer (otwiera się samo na tym komputerze) | otwarte (otworzy każdy, bez ochrony)
                                    --kdf argon2id|scrypt|pbkdf2  --sila 0-2  --nazwy-jawne  --czesci-mb N  --slownik-mb N  --watki N
                                    --bez-duplikatow  --bez-wnetrza  --bez-filtrow  --bez-testu
 szw rozpakuj ARCHIWUM FOLDER [NAZWA...]   --kolizja nazwa|nadpisz|pomin  --do-kosza
@@ -23,6 +25,13 @@ szw napraw ARCHIWUM NOWY_PLIK      szw prognoza PLIK...
 szw zaszyfruj ARCHIWUM PLIK...     szw klucz-nowy PLIK.szwklucz  --haslo-klucza H
 szw zmien-haslo ARCHIWUM --nowe-haslo H        szw zamek-dodaj ARCHIWUM --nowe-haslo H | --nowy-klucz P
 szw zamek-usun ARCHIWUM NR         szw serwer
+
+Klucz tego komputera (szyfrowanie bez hasła):
+szw klucz-komputera                szw klucz-komputera-kopia PLIK.szwklucz  --haslo-klucza H
+szw klucz-komputera-wczytaj PLIK.szwklucz  --haslo-klucza H
+
+Windows:
+szw skojarz OKNO_EXE [ROZSZERZENIE...]     szw menu-wlacz OKNO_EXE     szw menu-wylacz OKNO_EXE     szw odinstaluj OKNO_EXE
 
 Automatyczna archiwizacja (zadania w Harmonogramie Windows):
 szw harmonogram-dodaj NAZWA FOLDER_DOCELOWY PLIK...   --kiedy codziennie|co_tydzien|co_miesiac  --godzina GG:MM
@@ -75,7 +84,7 @@ fn zbuduj(arg: &[String]) -> Result<(Polecenie, bool), String> {
                         std::io::stdin().read_line(&mut s).map_err(|e| e.to_string())?;
                         m.insert(nazwa, s.trim_end_matches(['\r', '\n']).into());
                     }
-                    "haslo" | "plik_klucz" | "haslo_klucza" | "nowe_haslo" | "nowy_klucz" | "szyfr" | "kdf" | "format" | "kolizja" | "kiedy" | "godzina" | "plik" => drop(m.insert(nazwa, w.into())),
+                    "haslo" | "plik_klucz" | "haslo_klucza" | "bez_hasla" | "nowe_haslo" | "nowy_klucz" | "szyfr" | "kdf" | "format" | "kolizja" | "kiedy" | "godzina" | "plik" => drop(m.insert(nazwa, w.into())),
                     _ => return Err(format!("nieznana opcja {a}")),
                 }
             }
@@ -119,6 +128,13 @@ fn zbuduj(arg: &[String]) -> Result<(Polecenie, bool), String> {
             m.insert("wlacz".into(), (cmd == "harmonogram_wlacz").into());
         }
         "prognoza" => drop(m.insert("wejscie".into(), poz.collect::<Vec<_>>().into())),
+        "klucz_komputera" => {}
+        "klucz_komputera_kopia" | "klucz_komputera_wczytaj" => drop(m.insert("prywatny".into(), wez("nazwę pliku klucza")?.into())),
+        "skojarz" | "menu_wlacz" | "menu_wylacz" | "odinstaluj" => {
+            m.insert("okno_exe".into(), wez("ścieżkę SzyfroWizer.exe")?.into());
+            m.insert("wlacz".into(), (cmd != "menu_wylacz").into());
+            m.insert("rozszerzenia".into(), poz.collect::<Vec<_>>().into());
+        }
         "klucz_nowy" => drop(m.insert("prywatny".into(), wez("nazwę pliku klucza")?.into())),
         "rozpakuj" | "odszyfruj" | "napraw" | "lista" | "info" | "sprawdz" | "zmien_haslo" | "zamek_dodaj" | "zamek_usun" => {
             m.insert("archiwum".into(), wez("archiwum")?.into());
@@ -137,7 +153,7 @@ fn zbuduj(arg: &[String]) -> Result<(Polecenie, bool), String> {
         }
         _ => return Err(format!("nieznane polecenie „{}”\n\n{POMOC}", arg[0])),
     }
-    let cmd = match cmd.as_str() { "harmonogram_dodaj" => "harmonogram_zapisz", "harmonogram_wylacz" => "harmonogram_wlacz", x => x };
+    let cmd = match cmd.as_str() { "harmonogram_dodaj" => "harmonogram_zapisz", "harmonogram_wylacz" => "harmonogram_wlacz", "menu_wlacz" | "menu_wylacz" => "menu", x => x };
     m.insert("cmd".into(), cmd.into());
     m.insert("id".into(), "cli".into());
     serde_json::from_value(Value::Object(m)).map(|p| (p, js)).map_err(|e| e.to_string())
@@ -183,7 +199,19 @@ fn pokaz(cmd: &str, w: &Value) {
     }
 }
 
+/// Biblioteki rozbioru plików zgłaszają awarią dane, których nie umieją odtworzyć. Silnik to łapie i pakuje
+/// taki fragment bez rozbioru, więc komunikat o awarii tylko straszyłby użytkownika.
+fn ucisz_biblioteki() {
+    let zwykly = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |i| {
+        if !i.location().is_some_and(|l| ["preflate-rs-", "lepton_jpeg-", "cabac-"].iter().any(|b| l.file().contains(b))) {
+            zwykly(i);
+        }
+    }));
+}
+
 fn main() -> ExitCode {
+    ucisz_biblioteki();
     let arg: Vec<String> = std::env::args().skip(1).collect();
     match arg.first().map(String::as_str) {
         None | Some("--help" | "-h" | "pomoc") => {

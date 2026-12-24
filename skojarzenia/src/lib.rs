@@ -79,6 +79,11 @@ pub fn cofnij() -> Wynik<()> {
     Miejsce::prawdziwe().cofnij()
 }
 
+/// Czy nasze wpisy w Windows uruchamiają właśnie ten program (a nie np. drugą, przenośną kopię).
+pub fn wskazuja(okno_exe: &Path) -> bool {
+    Miejsce::prawdziwe().wskazuja(okno_exe)
+}
+
 /// Włącza albo wyłącza menu prawego przycisku.
 pub fn menu(wlacz: bool, okno_exe: &Path) -> Wynik<()> {
     Miejsce::prawdziwe().menu(wlacz, okno_exe)
@@ -320,6 +325,17 @@ impl Miejsce {
         }
         self.odswiez();
         Ok(())
+    }
+
+    pub fn wskazuja(&self, okno_exe: &Path) -> bool {
+        let Ok(exe) = sciezka_exe(okno_exe) else { return false };
+        let poczatek = format!("\"{}\"", exe.to_lowercase());
+        rejestr::nazwy_wartosci(&self.dziennik("Wpisane"))
+            .iter()
+            .filter_map(|w| w.split_once('\t'))
+            .filter(|(s, _)| s.ends_with(r"\command"))
+            .filter_map(|(s, n)| rejestr::czytaj(s, n).and_then(|w| w.jako_tekst()))
+            .any(|t| t.to_lowercase().starts_with(&poczatek))
     }
 
     pub fn cofnij(&self) -> Wynik<()> {
