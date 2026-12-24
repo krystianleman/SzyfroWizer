@@ -102,6 +102,20 @@ def test_obieg_i_wybor(f):
     assert not (f / 'b.szw').exists()
 
 
+def test_wynik_ostatni(f):
+    # wolny odbiorca: długi wynik czeka w potoku, a wątek postępu nie może dopisać wiersza po nim
+    d = f / 'duzo'
+    d.mkdir()
+    for n in range(1500):
+        (d / f'plik_{n:04}.txt').write_text(str(n))
+    szw('spakuj', f / 'a.szw', d, '--poziom', 0)
+    for _ in range(5):
+        p = subprocess.Popen([SZW, 'lista', str(f / 'a.szw'), '--json'], stdout=subprocess.PIPE, creationflags=UKRYTE)
+        time.sleep(0.7)
+        typy = [json.loads(w)['typ'] for w in p.communicate(timeout=60)[0].decode('utf-8').splitlines()]
+        assert p.returncode == 0 and typy[-1] == 'koniec' and typy.count('koniec') == 1, typy
+
+
 def test_szyfry_i_klucze(f):
     d = dane(f / 'dane', 0.2)
     nazwy = 'xchacha20 chacha20 aes-gcm-128 aes-gcm-192 aes-gcm-256 aes-gcm-siv aes-ctr aegis ascon serpent-192 twofish camellia-256 aria-192 kaskada2 kaskada3 aes-gcm-256+serpent-128'.split()
@@ -411,7 +425,7 @@ def test_bez_hasla(f):
         return w['wynik'] if ok else w
     a, b, c = inny('a'), inny('b'), inny('c')
     # 1. klucz komputera: powstaje sam, otwiera bez pytania, na innym komputerze trzeba klucza
-    assert u(a, 'klucz-komputera') == {'jest': False, 'odcisk': None, 'kopia': False, 'ile': 0}
+    assert u(a, 'klucz-komputera') == {'jest': False, 'odcisk': None, 'kopia': False, 'ile': 0, 'inne': []}
     k = f / 'komputer.szw'
     u(a, 'spakuj', k, d, '--bez-hasla', 'komputer', '--poziom', 1)
     s = u(a, 'klucz-komputera')
@@ -443,6 +457,28 @@ def test_bez_hasla(f):
     u(b, 'rozpakuj', k, f / 'wy3')
     u(b, 'rozpakuj', f / 'b.szw', f / 'wy4')
     assert u(b, 'klucz-komputera-wczytaj', kop, '--haslo-klucza', 'kop-1')['ile'] == 2
+    # 3a. komputer bez klucza: wczytana (może cudza) kopia tylko otwiera, nowe archiwa zamyka świeży własny klucz
+    g, obcy = inny('g'), s['odcisk']
+    s3 = u(g, 'klucz-komputera-wczytaj', kop, '--haslo-klucza', 'kop-1')
+    assert s3['ile'] == 2 and s3['odcisk'] != obcy and s3['inne'] == [obcy] and not s3['kopia'], s3
+    u(g, 'rozpakuj', k, f / 'wy3a')
+    assert odcisk(f / 'wy3a' / 'we') == wzor
+    u(g, 'spakuj', f / 'g1.szw', d, '--bez-hasla', 'komputer', '--poziom', 1)
+    assert u(g, 'info', f / 'g1.szw')['zamki'] == ['Klucz prywatny ' + s3['odcisk']]
+    assert u(a, 'lista', f / 'g1.szw', ok=False)['haslo'], 'właściciel kopii nie otwiera nowych archiwów'
+    # przenosiny: dopiero wyraźny wybór zmienia klucz nowych archiwów, dotychczasowy zostaje
+    przed = (f / 'g/klucze_komputera.json').read_bytes()
+    u(g, 'klucz-komputera-uzywaj', '0000-0000-0000-0000', ok=False)
+    assert (f / 'g/klucze_komputera.json').read_bytes() == przed
+    s4 = u(g, 'klucz-komputera-uzywaj', obcy.lower())
+    assert s4['odcisk'] == obcy and s4['inne'] == [s3['odcisk']] and s4['kopia'] and s4['ile'] == 2, s4
+    u(g, 'spakuj', f / 'g2.szw', d, '--bez-hasla', 'komputer', '--poziom', 1)
+    u(a, 'lista', f / 'g2.szw')
+    for x in ('g1.szw', 'g2.szw'):
+        u(g, 'lista', f / x)
+    # zły plik kopii na czystym komputerze nie zostawia po sobie klucza
+    u(inny('h'), 'klucz-komputera-wczytaj', kop, '--haslo-klucza', 'zle', ok=False)
+    assert not u(inny('h'), 'klucz-komputera')['jest']
     # 4. uszkodzony plik kluczy: błąd zamiast nowego klucza, a hasła dalej działają
     dobry = plik.read_bytes()
     plik.write_bytes(dobry[:100])

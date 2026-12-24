@@ -98,8 +98,8 @@ function oknoKopii(poZapisie) {
     dol: el("div", { class: "d-dol" }, przycisk("Anuluj", () => d.zamknij()), b) });
 }
 
-/** Stan klucza komputera z przyciskiem kopii. wczytaj() odświeża. */
-export function stanKlucza() {
+/** Stan klucza komputera z przyciskiem kopii. wczytaj() odświeża, poOdczycie dostaje świeży stan. */
+export function stanKlucza(poOdczycie) {
   const w = el("div", { class: "zakladka", "aria-live": "polite" });
   const wczytaj = async () => {
     try {
@@ -107,13 +107,26 @@ export function stanKlucza() {
       w.replaceChildren(
         el("p", { class: "pomoc" }, !s.jest ? "Klucz powstanie sam przy pierwszym takim archiwum." : s.kopia ? "Kopia klucza została zapisana." : "Klucz tego komputera nie ma jeszcze kopii.", s.jest && " Odcisk: ", s.jest && el("code", {}, s.odcisk)),
         el("div", {}, przycisk(s.kopia ? "Zapisz kolejną kopię…" : "Zapisz kopię klucza…", () => oknoKopii(wczytaj), "maly")));
+      poOdczycie?.(s);
     } catch (e) { w.replaceChildren(el("p", { class: "blad-pola" }, e.tekst || String(e))); }
   };
   return { el: w, wczytaj };
 }
 
 function tenKomputer() {
-  const stan = stanKlucza();
+  const inne = el("div", {});
+  const uzywaj = async (odcisk) => {
+    blad.textContent = "";
+    if (!await zapytajO("Używać tego klucza do nowych archiwów?", ["Nowe archiwa „Bez hasła, tylko ten komputer” otworzy każdy, kto ma kopię klucza " + odcisk + ". Zrób to tylko wtedy, gdy to Twój klucz, na przykład po przenosinach na ten komputer.", "Dotychczasowy klucz zostaje i nadal otwiera swoje archiwa."], [["Anuluj", false], ["Używaj tego klucza", true, "glowny"]])) return;
+    try {
+      await Silnik.zapytaj({ cmd: "klucz_komputera_uzywaj", odcisk });
+      dymek("Nowe archiwa zamyka teraz klucz " + odcisk);
+      stan.wczytaj();
+    } catch (e) { blad.textContent = e.tekst; }
+  };
+  const stan = stanKlucza((s) => inne.replaceChildren(...(s.inne?.length ? [
+    el("p", { class: "etykieta" }, "Pozostałe klucze"), el("p", { class: "pomoc" }, "Tylko otwierają swoje archiwa. Nowych nie zamykają."),
+    el("ul", { class: "lista-plikow" }, s.inne.map((o) => el("li", {}, ikona("klodka"), el("code", {}, o), el("span", {}), przycisk("Używaj do nowych archiwów", () => uzywaj(o), "maly"))))] : [])));
   const plik = poleSciezki({ rodzaj: "plik", tytul: "Wskaż kopię klucza", filtry: FILTR_KOPII }), h = poleHasla();
   const blad = el("p", { class: "blad-pola", role: "alert" });
   const b = przycisk("Wczytaj kopię", async () => {
@@ -123,7 +136,7 @@ function tenKomputer() {
     try {
       await Silnik.zapytaj({ cmd: "klucz_komputera_wczytaj", prywatny: plik.we.value.trim(), haslo_klucza: h.we.value });
       h.we.value = "";
-      dymek("Klucz wczytany. Archiwa zamknięte nim otworzą się teraz same.");
+      dymek("Klucz wczytany. Archiwa zamknięte nim otworzą się teraz same. Nowe zamyka nadal klucz tego komputera.");
       stan.wczytaj();
     } catch (e) { blad.textContent = e.tekst; }
     b.disabled = false;
@@ -131,7 +144,7 @@ function tenKomputer() {
   stan.wczytaj();
   return el("div", { class: "zakladka" },
     el("p", {}, "Tym kluczem program zamyka archiwa szyfrowane „Bez hasła, tylko ten komputer” i sam je potem otwiera. Klucz jest zabezpieczony przez Windows i odczyta go tylko to konto."),
-    stan.el,
+    stan.el, inne,
     el("div", {}, el("p", { class: "etykieta" }, "Archiwa z innego komputera albo sprzed instalacji Windows"),
       el("div", { class: "rzad" }, pole("Kopia klucza (.szwklucz)", plik.el), pole("Hasło kopii, jeśli było", h.el)), blad, el("div", { class: "karta-dol" }, b)));
 }

@@ -11,8 +11,8 @@ use serde_json::{json, Map, Value};
 use std::process::ExitCode;
 use std::sync::atomic::Ordering::Relaxed;
 
-pub const WERSJA: &str = "1.00";
-const POMOC: &str = "SzyfroWizer 1.00
+pub const WERSJA: &str = "1.01";
+const POMOC: &str = "SzyfroWizer 1.01
 
 szw spakuj ARCHIWUM PLIK...        --poziom 0-12 (6)  --naprawa 0-100 (3)  --format szw|zip|7z|tar|tar.gz|tar.xz|tar.zst
                                    --szyfr NAZWA  --haslo H  --plik-klucz P  --klucz P (.szwklucz lub .szwpub, można powtarzać)
@@ -28,7 +28,8 @@ szw zamek-usun ARCHIWUM NR         szw serwer
 
 Klucz tego komputera (szyfrowanie bez hasła):
 szw klucz-komputera                szw klucz-komputera-kopia PLIK.szwklucz  --haslo-klucza H
-szw klucz-komputera-wczytaj PLIK.szwklucz  --haslo-klucza H
+szw klucz-komputera-wczytaj PLIK.szwklucz  --haslo-klucza H     (wczytany klucz tylko otwiera archiwa)
+szw klucz-komputera-uzywaj ODCISK  (od teraz ten klucz zamyka też nowe archiwa)
 
 Windows:
 szw skojarz OKNO_EXE [ROZSZERZENIE...]     szw menu-wlacz OKNO_EXE     szw menu-wylacz OKNO_EXE     szw odinstaluj OKNO_EXE
@@ -130,6 +131,7 @@ fn zbuduj(arg: &[String]) -> Result<(Polecenie, bool), String> {
         "prognoza" => drop(m.insert("wejscie".into(), poz.collect::<Vec<_>>().into())),
         "klucz_komputera" => {}
         "klucz_komputera_kopia" | "klucz_komputera_wczytaj" => drop(m.insert("prywatny".into(), wez("nazwę pliku klucza")?.into())),
+        "klucz_komputera_uzywaj" => drop(m.insert("odcisk".into(), wez("odcisk klucza")?.into())),
         "skojarz" | "menu_wlacz" | "menu_wylacz" | "odinstaluj" => {
             m.insert("okno_exe".into(), wez("ścieżkę SzyfroWizer.exe")?.into());
             m.insert("wlacz".into(), (cmd != "menu_wylacz").into());
@@ -234,9 +236,16 @@ fn main() -> ExitCode {
     let ram = std::env::var("SZW_RAM_MB").ok().and_then(|v| v.parse::<u64>().ok()).map(|m| m << 20);
     let pr = Praca::nowa(regulator::Regulator::start(ram));
     let p2 = pr.clone();
+    // blokada trwa przez cały wypis: po wyniku nie pojawi się już żaden wiersz postępu
+    let koniec = std::sync::Arc::new(std::sync::Mutex::new(false));
+    let k2 = koniec.clone();
     std::thread::spawn(move || loop {
         std::thread::sleep(std::time::Duration::from_millis(if js { 250 } else { 500 }));
         let (z, w, (e, plik)) = (p2.postep.zrobione.load(Relaxed), p2.postep.wszystko.load(Relaxed), p2.postep.opis());
+        let stop = k2.lock().unwrap();
+        if *stop {
+            return;
+        }
         if js {
             println!("{}", json!({"typ": "postep", "id": "cli", "etap": e, "zrobione": z, "wszystko": w, "plik": plik, "wynik_dotad": p2.postep.wynik.load(Relaxed)}));
         } else if w > 0 {
@@ -244,6 +253,7 @@ fn main() -> ExitCode {
         }
     });
     let w = wykonaj(&p, &pr, &Pamiec::wczytaj());
+    *koniec.lock().unwrap() = true;
     if js {
         let ok = w.is_ok();
         println!("{}", serwer::wynik_json("cli", w));

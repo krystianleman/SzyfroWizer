@@ -15,7 +15,7 @@ struct Pozycja {
     /// użytkownik ma kopię poza tym komputerem
     kopia: bool,
 }
-/// Pierwszy klucz zamyka nowe archiwa, wszystkie otwierają (kolejne pochodzą z wczytanych kopii).
+/// Pierwszy klucz zamyka nowe archiwa, wszystkie otwierają. Klucz z wczytanej kopii staje na początku tylko przez `uzywaj`.
 #[derive(Serialize, Deserialize, Default)]
 struct Spis {
     klucze: Vec<Pozycja>,
@@ -27,6 +27,8 @@ pub struct Stan {
     pub odcisk: Option<String>,
     pub kopia: bool,
     pub ile: usize,
+    /// odciski pozostałych kluczy: tylko otwierają
+    pub inne: Vec<String>,
 }
 
 fn plik() -> Wynik<PathBuf> {
@@ -98,7 +100,7 @@ pub fn wszystkie() -> Vec<KluczPrywatny> {
 pub fn stan() -> Wynik<Stan> {
     let s = czytaj()?;
     let p = s.klucze.first();
-    Ok(Stan { odcisk: p.map(|p| p.odcisk.clone()), kopia: p.is_some_and(|p| p.kopia), ile: s.klucze.len() })
+    Ok(Stan { odcisk: p.map(|p| p.odcisk.clone()), kopia: p.is_some_and(|p| p.kopia), ile: s.klucze.len(), inne: s.klucze.iter().skip(1).map(|p| p.odcisk.clone()).collect() })
 }
 /// Zapisuje kopię funkcją `zapisz` i odnotowuje, że istnieje.
 pub fn kopia(zapisz: impl FnOnce(&KluczPrywatny) -> Wynik<()>) -> Wynik<()> {
@@ -110,13 +112,28 @@ pub fn kopia(zapisz: impl FnOnce(&KluczPrywatny) -> Wynik<()>) -> Wynik<()> {
     })
 }
 /// Wczytuje kopię z innego komputera albo sprzed reinstalacji. Dotychczasowe klucze zostają.
+/// Kopia może być cudza, więc komputer bez klucza najpierw dostaje własny: wczytany tylko otwiera.
 pub fn dodaj(k: &KluczPrywatny) -> Wynik<()> {
     zmien(|s| {
         let nowa = pozycja(k, true)?;
+        if s.klucze.is_empty() {
+            aktywny_w(s)?;
+        }
         match s.klucze.iter().position(|p| p.odcisk == nowa.odcisk) {
             Some(i) => s.klucze[i] = nowa,
             None => s.klucze.push(nowa),
         }
+        Ok(())
+    })
+}
+/// Od teraz nowe archiwa zamyka klucz o tym odcisku (np. po przenosinach). Dotychczasowy nadal otwiera.
+pub fn uzywaj(odcisk: &str) -> Wynik<()> {
+    zmien(|s| {
+        let i = s.klucze.iter().position(|p| p.odcisk.eq_ignore_ascii_case(odcisk.trim())).ok_or("na tym komputerze nie ma klucza o takim odcisku")?;
+        if odsun(&s.klucze[i]).is_none() {
+            return blad("tego klucza nie da się odczytać na tym koncie Windows; wczytaj jego kopię jeszcze raz");
+        }
+        s.klucze[..=i].rotate_right(1);
         Ok(())
     })
 }

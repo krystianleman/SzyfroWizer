@@ -4,13 +4,77 @@ use crate::format::Kawalek;
 use crate::{blad, Wynik};
 use lepton_jpeg::{EnabledFeatures, SingleThreadPool};
 use preflate_rs::{preflate_whole_deflate_stream, recreate_whole_deflate_stream, PreflateConfig};
+use std::cell::Cell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 
 /// Większe pliki idą strumieniem, bez rozbioru.
 pub const MAX_PLIK: usize = 64 << 20;
 pub const MAX_STRUMIEN: u64 = 512 << 20;
 /// krótsze strumienie nie zwracają kosztu poprawek
 const MIN_DEFLATE: usize = 128;
+/// najdłuższy tekst jednego strumienia
+const MAX_TEKST: u64 = 128 << 20;
+
+/// Wspólna pula rozwiniętych bajtów dla wielu wątków. Kto nie zmieści się w niej choć raz, zamyka ją:
+/// dalsze strumienie zostają spakowane, więc spreparowane pliki nie zajmą pamięci ani czasu.
+pub struct Pula {
+    wolne: AtomicU64,
+    zamknieta: AtomicBool,
+}
+impl Pula {
+    pub fn nowa(bajty: u64) -> Pula {
+        Pula { wolne: AtomicU64::new(bajty), zamknieta: AtomicBool::new(false) }
+    }
+    pub fn wolne(&self) -> u64 {
+        self.wolne.load(SeqCst)
+    }
+    pub fn zamknieta(&self) -> bool {
+        self.zamknieta.load(SeqCst)
+    }
+}
+/// Pula widziana przez rozbiór jednego pliku.
+pub struct Limit<'a> {
+    pula: &'a Pula,
+    zegar: fn() -> u64,
+    /// czas samego liczenia rozmiarów według `zegar`: przy pakowaniu go nie ma, więc nie należy do pomiaru
+    pub liczenie: Cell<u64>,
+}
+impl<'a> Limit<'a> {
+    pub fn nowy(pula: &'a Pula, zegar: fn() -> u64) -> Limit<'a> {
+        Limit { pula, zegar, liczenie: Cell::new(0) }
+    }
+    /// Rezerwuje miejsce na tekst strumienia, zanim cokolwiek trafi do pamięci. `None` = nie zmieści się.
+    fn zajmij(&self, d: &[u8]) -> Option<u64> {
+        if self.pula.zamknieta() {
+            return None;
+        }
+        let t = (self.zegar)();
+        // zapas, bo przy błędnym strumieniu biblioteki mogą się różnić o ostatnie bajty; nadmiar zaraz wraca
+        let n = (dlugosc_tekstu(d, MAX_TEKST.min(self.pula.wolne())) + (64 << 10)).min(MAX_TEKST);
+        self.liczenie.set(self.liczenie.get() + (self.zegar)().saturating_sub(t));
+        if self.pula.wolne.try_update(SeqCst, SeqCst, |w| w.checked_sub(n)).is_err() {
+            self.pula.zamknieta.store(true, SeqCst);
+            return None;
+        }
+        Some(n)
+    }
+    fn oddaj(&self, n: u64) {
+        self.pula.wolne.fetch_add(n, SeqCst);
+    }
+}
+/// Długość tekstu strumienia Deflate bez trzymania go w pamięci; liczy najwyżej trochę ponad `max`.
+fn dlugosc_tekstu(d: &[u8], max: u64) -> u64 {
+    let (mut z, mut buf) = (flate2::Decompress::new(false), vec![0u8; 64 << 10]);
+    loop {
+        let przed = (z.total_in(), z.total_out());
+        let w = z.decompress(&d[przed.0 as usize..], &mut buf, flate2::FlushDecompress::None);
+        let po = (z.total_in(), z.total_out());
+        if !matches!(w, Ok(flate2::Status::Ok)) || po == przed || po.1 > max {
+            return po.1;
+        }
+    }
+}
 
 struct Rozbior<'a> {
     we: &'a [u8],
@@ -20,6 +84,9 @@ struct Rozbior<'a> {
     do_tad: usize,
     /// kontrola każdego strumienia osobno, a nie tylko całości na końcu
     scisle: bool,
+    limit: Option<&'a Limit<'a>>,
+    /// ile z puli trzymają dotychczasowe strumienie
+    zajete: u64,
 }
 
 impl Rozbior<'_> {
@@ -30,11 +97,21 @@ impl Rozbior<'_> {
             self.do_tad = koniec;
         }
     }
+    fn rozloz(&mut self, d: &[u8]) -> Option<(usize, Vec<u8>, Vec<u8>)> {
+        let Some(l) = self.limit else { return rozloz(d, self.scisle, MAX_TEKST) };
+        let n = l.zajmij(d)?;
+        let w = rozloz(d, self.scisle, n);
+        let tekst = w.as_ref().map_or(0, |w| w.1.len() as u64).min(n);
+        l.oddaj(n - tekst);
+        self.zajete += tekst;
+        w
+    }
     fn deflate(&mut self, od: usize) -> bool {
         if self.wy.len() as u64 > MAX_STRUMIEN / 2 {
             return false;
         }
-        let Some((n, tekst, popr)) = rozloz(&self.we[od..], self.scisle) else { return false };
+        let we = self.we;
+        let Some((n, tekst, popr)) = self.rozloz(&we[od..]) else { return false };
         self.surowe(od);
         self.wy.extend_from_slice(&tekst);
         self.wy.extend_from_slice(&popr);
@@ -52,7 +129,7 @@ impl Rozbior<'_> {
     }
     fn png(&mut self, od: usize) -> bool {
         let Some((koniec, dane, dl)) = idat(&self.we[od..]) else { return false };
-        let Some((n, tekst, popr)) = dane.get(2..).and_then(|d| rozloz(d, self.scisle)) else { return false };
+        let Some((n, tekst, popr)) = dane.get(2..).and_then(|d| self.rozloz(d)) else { return false };
         let ogon = &dane[2 + n..];
         self.surowe(od);
         self.wy.extend_from_slice(&dane[..2]);
@@ -66,8 +143,8 @@ impl Rozbior<'_> {
 }
 
 /// Zwraca (długość strumienia, tekst, poprawki), gdy rozbiór jest opłacalny, a przy `scisle` także sprawdzony.
-fn rozloz(d: &[u8], scisle: bool) -> Option<(usize, Vec<u8>, Vec<u8>)> {
-    let konf = PreflateConfig { verify_compression: false, plain_text_limit: 128 << 20, ..Default::default() };
+fn rozloz(d: &[u8], scisle: bool, max: u64) -> Option<(usize, Vec<u8>, Vec<u8>)> {
+    let konf = PreflateConfig { verify_compression: false, plain_text_limit: max as usize, ..Default::default() };
     catch_unwind(AssertUnwindSafe(|| {
         let (r, t) = preflate_whole_deflate_stream(d, &konf).ok()?;
         let (n, t) = (r.compressed_size, t.text().to_vec());
@@ -142,15 +219,19 @@ fn crc(d: &[u8]) -> u32 {
 /// `None` = nic do zyskania, zapisz plik bez zmian.
 /// Wynik zawsze przechodzi kontrolę całości. Gdy ta zawiedzie, drugie podejście sprawdza każdy strumień i pomija wadliwe.
 pub fn rozbierz(we: &[u8]) -> Option<(Vec<u8>, Vec<Kawalek>)> {
+    rozbierz_z(we, None)
+}
+/// Jak `rozbierz`, ale tekst strumieni liczy się do wspólnej puli; te, które się nie mieszczą, zostają bez zmian.
+pub fn rozbierz_z(we: &[u8], limit: Option<&Limit>) -> Option<(Vec<u8>, Vec<Kawalek>)> {
     if we.len() < 200 || we.len() > MAX_PLIK {
         return None;
     }
-    [false, true].into_iter().find_map(|scisle| proba(we, scisle).transpose()).and_then(Result::ok)
+    [false, true].into_iter().find_map(|scisle| proba(we, scisle, limit).transpose()).and_then(Result::ok)
 }
 
 /// `Ok(None)` = kontrola całości nie wyszła, `Err` = nie ma czego rozbierać.
-fn proba(we: &[u8], scisle: bool) -> Result<Option<(Vec<u8>, Vec<Kawalek>)>, ()> {
-    let mut r = Rozbior { we, wy: Vec::with_capacity(we.len()), przepis: vec![], do_tad: 0, scisle };
+fn proba<'a>(we: &'a [u8], scisle: bool, limit: Option<&'a Limit<'a>>) -> Result<Option<(Vec<u8>, Vec<Kawalek>)>, ()> {
+    let mut r = Rozbior { we, wy: Vec::with_capacity(we.len()), przepis: vec![], do_tad: 0, scisle, limit, zajete: 0 };
     if we.starts_with(&[0xFF, 0xD8, 0xFF]) {
         r.jpeg(0, we.len());
     }
@@ -216,6 +297,9 @@ fn proba(we: &[u8], scisle: bool) -> Result<Option<(Vec<u8>, Vec<Kawalek>)>, ()>
     r.surowe(we.len());
     // ostatnia kontrola całości; po niej przepis jest pewny
     let dobrze = r.wy.len() as u64 <= MAX_STRUMIEN && zloz(&r.wy, &r.przepis, we.len()).is_ok_and(|w| w == we);
+    if let (false, Some(l)) = (dobrze, limit) {
+        l.oddaj(r.zajete);
+    }
     Ok(dobrze.then_some((r.wy, r.przepis)))
 }
 

@@ -311,6 +311,73 @@ fn tysiac_uszkodzen() {
     std::fs::remove_dir_all(f).unwrap();
 }
 
+fn gz(d: &[u8]) -> Vec<u8> {
+    let mut e = flate2::write::GzEncoder::new(vec![], flate2::Compression::new(6));
+    e.write_all(d).unwrap();
+    e.finish().unwrap()
+}
+
+/// Dopóki pula wystarcza, rozbiór ma dać dokładnie to samo co bez niej, także dla uciętych i uszkodzonych strumieni.
+#[test]
+fn pula_nie_zmienia_zwyklego_rozbioru() {
+    use rdzen::wnetrze::{rozbierz, rozbierz_z, zloz, Limit, Pula};
+    let mut l = Los(0x1234_5678_9ABC_DEF1);
+    let tekst: String = (0..60_000).map(|_| ["lek ", "apteka ", "suma ", "wiersz\n", "kod "][l.n() as usize % 5]).collect();
+    let mut pliki = vec![docx(&tekst), png(400, 300, 8192), gz(tekst.as_bytes()), gz(&l.bajty(100_000)), gz(&vec![0; 3 << 20]), docx(&tekst)[..30_000].to_vec(), gz(tekst.as_bytes())[..20_000].to_vec()];
+    pliki.push([b"%PDF-1.7\nstream\r\n".as_slice(), &deflate(tekst.as_bytes()), b"\r\nendstream\n"].concat());
+    for i in 0..4 {
+        for _ in 0..40 {
+            let mut p = pliki[i].clone();
+            let n = l.n() as usize % p.len();
+            p[n] ^= 1 << (l.n() % 8);
+            pliki.push(p);
+        }
+    }
+    const ILE: u64 = 512 << 20;
+    let mut rozebrane = 0;
+    for (nr, p) in pliki.iter().enumerate() {
+        let pula = Pula::nowa(ILE);
+        let wzor = rozbierz(p);
+        let w = rozbierz_z(p, Some(&Limit::nowy(&pula, || 0)));
+        assert_eq!(wzor.as_ref().map(|w| (&w.0, format!("{:?}", w.1))), w.as_ref().map(|w| (&w.0, format!("{:?}", w.1))), "plik {nr}");
+        assert!(!pula.zamknieta(), "plik {nr}");
+        match w {
+            None => assert_eq!(pula.wolne(), ILE, "plik {nr}: pula nie wróciła"),
+            Some((s, przepis)) => {
+                assert!(ILE - pula.wolne() <= s.len() as u64, "plik {nr}");
+                assert!(zloz(&s, &przepis, p.len()).unwrap() == *p);
+                rozebrane += 1;
+            }
+        }
+    }
+    assert!(rozebrane > 20, "{rozebrane}");
+    // za mała pula: strumień zostaje spakowany, a pula się zamyka
+    let pula = Pula::nowa(1 << 20);
+    assert!(rozbierz_z(&gz(&vec![0; 3 << 20]), Some(&Limit::nowy(&pula, || 0))).is_none());
+    assert!(pula.zamknieta() && pula.wolne() == 1 << 20);
+}
+
+/// Małe pliki, które rozwijają się do gigabajtów, mieszczą się w prognozie we wspólnym limicie.
+#[test]
+fn prognoza_ogranicza_rozwiniete_bajty() {
+    use rdzen::prognoza::{pomiary, Opcje};
+    let f = folder("bomba");
+    // 6 plików po 5 strumieni: razem ok. 2,8 GB tekstu
+    for i in 0..6u8 {
+        let jeden = gz(&vec![i; 96 << 20]);
+        std::fs::write(f.join(format!("{i}.gz")), jeden.repeat(5)).unwrap();
+    }
+    let op = Opcje { naprawa: 0, warstwy: vec![], kdf: None, wnetrze: true, test_po: false, slownik_mb: 0 };
+    let (pliki, p) = pomiary(&[f.clone()], &op, &praca()).unwrap();
+    let wejscie: u64 = pliki.iter().map(|p| p.rozm).sum();
+    let strumienie: u64 = p.koszty.iter().map(|k| k.1).sum();
+    println!("wejście {wejscie}, strumienie razem {strumienie}");
+    assert_eq!(p.koszty.len(), 6);
+    assert!(strumienie > 90 << 20, "limit nie może wyłączyć rozbioru");
+    assert!(strumienie <= (512 << 20) + 2 * wejscie, "{strumienie}");
+    std::fs::remove_dir_all(f).unwrap();
+}
+
 /// Liczby wzorcowe policzył niezależny model w Pythonie, na którym dobierano stałe prognozy.
 #[test]
 fn rachunek_prognozy_jak_wzorzec() {

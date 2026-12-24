@@ -15,6 +15,7 @@ fastcdc = "5"
 blake3 = "1.8"
 reed-solomon-simd = "3.1"
 preflate-rs = "0.7"
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 lepton_jpeg = "0.5"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

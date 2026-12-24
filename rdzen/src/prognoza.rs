@@ -13,6 +13,8 @@ const MB: usize = 1 << 20;
 /// Tyle danych czyta prognoza: mniejsze zbiory w całości, z większych równo rozłożone okna.
 const KOTWICA: u64 = 48 << 20;
 const OKNO: u64 = 4 << 20;
+/// Tyle najwyżej rozwija z Deflate razem ze wszystkich plików. Zwykłe dane (do ok. 10 razy) mieszczą się z zapasem.
+const ROZWINIETE: u64 = 512 << 20;
 
 #[derive(Serialize, Clone, Debug, Default)]
 pub struct Poziom {
@@ -174,6 +176,7 @@ fn czytaj(pliki: &[pakuj::Wejscie], razem: u64, wn: bool, pr: &Praca) -> Vec<Cze
         }
         poz += p.rozm;
     }
+    let pula = wnetrze::Pula::nowa(ROZWINIETE);
     let nast = AtomicUsize::new(0);
     let wy: Vec<Mutex<Option<Czesc>>> = co.iter().map(|_| Mutex::new(None)).collect();
     std::thread::scope(|s| {
@@ -191,10 +194,11 @@ fn czytaj(pliki: &[pakuj::Wejscie], razem: u64, wn: bool, pr: &Praca) -> Vec<Cze
                 }
                 let mut c = Czesc { nr, okno, caly: od == 0 && d.len() as u64 == pliki[nr].rozm, klasa: klasa(&pliki[nr].nazwa), przed: d.len() as u64, strumien: vec![], rozbior: 0, skladanie: 0 };
                 if wn && od == 0 {
+                    let limit = wnetrze::Limit::nowy(&pula, cykle);
                     let t = cykle();
-                    let w: Option<(Vec<u8>, Vec<Kawalek>)> = wnetrze::rozbierz(&d);
+                    let w: Option<(Vec<u8>, Vec<Kawalek>)> = wnetrze::rozbierz_z(&d, Some(&limit));
                     let t2 = cykle();
-                    c.rozbior = t2 - t;
+                    c.rozbior = (t2 - t).saturating_sub(limit.liczenie.get());
                     if let Some((s, przepis)) = w {
                         let _ = wnetrze::zloz(&s, &przepis, d.len());
                         c.skladanie = cykle() - t2;

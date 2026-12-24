@@ -370,6 +370,21 @@ def wczytanie_kopii_klucza(s):
     d.get_by_role("button", name="Wczytaj kopię").click()
     s.p.get_by_text("Klucz wczytany").wait_for()
     assert d.get_by_label("Hasło kopii, jeśli było").input_value() == ""
+    # wczytany klucz tylko otwiera; do nowych archiwów trafia dopiero po przycisku i potwierdzeniu
+    b = d.get_by_role("button", name="Używaj do nowych archiwów")
+    b.wait_for()
+    assert "51C0-22AB-9E17-004D" in d.inner_text() and "A90D-3C77-E1F2-5B08" in d.inner_text()
+    s.zrzut("14d_wczytany_klucz")
+    b.click()
+    n = s.dialog()
+    assert "każdy, kto ma kopię klucza A90D-3C77-E1F2-5B08" in n.inner_text()
+    n.get_by_role("button", name="Anuluj").click()
+    assert s.polecenia("klucz_komputera_uzywaj") == []
+    b.click()
+    s.dialog().get_by_role("button", name="Używaj tego klucza").click()
+    s.p.get_by_text("Nowe archiwa zamyka teraz klucz").wait_for()
+    assert [x["odcisk"] for x in s.polecenia("klucz_komputera_uzywaj")] == ["A90D-3C77-E1F2-5B08"]
+    d.locator("li", has_text="51C0-22AB-9E17-004D").wait_for()
 
 
 @test

@@ -48,6 +48,7 @@ pub struct Polecenie {
     pub nowy_klucz: String,
     pub nr: usize,
     pub prywatny: String,
+    pub odcisk: String,
     pub ids: Vec<String>,
     pub rozszerzenia: Vec<String>,
     pub wlacz: bool,
@@ -64,7 +65,7 @@ impl Default for Polecenie {
             cmd: s(), id: s(), wejscie: vec![], archiwum: s(), cel: s(), format: "szw".into(), poziom: 6, duplikaty: true, wnetrze: true,
             filtry: true, naprawa: 3, szyfr: s(), kdf: "argon2id".into(), sila: 1, haslo: s(), plik_klucz: s(), klucz: s(), klucze: vec![],
             haslo_klucza: s(), bez_hasla: s(), ukryj_nazwy: true, slownik_mb: 0, watki: 0, ram_mb: 0, test_po: true, czesci_mb: 0, wybrane: None,
-            kolizja: "nazwa".into(), po_sukcesie: s(), grupa: s(), grupa_ile: 0, nowe_haslo: s(), nowy_klucz: s(), nr: 0, prywatny: s(),
+            kolizja: "nazwa".into(), po_sukcesie: s(), grupa: s(), grupa_ile: 0, nowe_haslo: s(), nowy_klucz: s(), nr: 0, prywatny: s(), odcisk: s(),
             ids: vec![], rozszerzenia: vec![], wlacz: true, okno_exe: s(),
             hid: s(), wpis: None, zachowaj_haslo: false,
         }
@@ -364,7 +365,7 @@ fn nowy_plik(p: &Path, tresc: &str) -> Wynik<()> {
 
 fn stan_klucza() -> Wynik<Value> {
     let s = crate::komputer::stan()?;
-    Ok(json!({"jest": s.odcisk.is_some(), "odcisk": s.odcisk, "kopia": s.kopia, "ile": s.ile}))
+    Ok(json!({"jest": s.odcisk.is_some(), "odcisk": s.odcisk, "kopia": s.kopia, "ile": s.ile, "inne": s.inne}))
 }
 
 /// Spis leży obok programu; Windows uruchamia okno (bez konsoli), a gdy go nie ma, sam silnik.
@@ -458,6 +459,10 @@ pub fn wykonaj(p: &Polecenie, pr: &Praca, pam: &Pamiec) -> Wynik<Value> {
         }
         "klucz_komputera_wczytaj" => {
             crate::komputer::dodaj(&prywatny(&p.prywatny, &p.haslo_klucza)?)?;
+            stan_klucza()
+        }
+        "klucz_komputera_uzywaj" => {
+            crate::komputer::uzywaj(&p.odcisk)?;
             stan_klucza()
         }
         "prognoza" => {
