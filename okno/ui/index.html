@@ -36,7 +36,7 @@
     <symbol id="i-wznow" viewBox="0 0 24 24"><path class="pel" d="M7 5l12 7-12 7z"/></symbol>
     <symbol id="i-uchwyt" viewBox="0 0 24 24"><path d="M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01"/></symbol>
     <symbol id="i-strzalka" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
-    <symbol id="i-panel" viewBox="0 0 24 24"><path d="M3 5h18v14H3zM15 5v14"/></symbol>
+    <symbol id="i-panel" viewBox="0 0 24 24"><path d="M3 5h18v14H3zM3 14h18"/></symbol>
     <symbol id="i-oko" viewBox="0 0 24 24"><path d="M2 12c3-5 6-7 10-7s7 2 10 7c-3 5-6 7-10 7s-7-2-10-7z"/><circle cx="12" cy="12" r="3"/></symbol>
     <symbol id="i-dodaj" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
     <symbol id="i-klodka" viewBox="0 0 24 24"><path d="M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 017 0v3"/></symbol>
@@ -59,8 +59,19 @@
   </header>
 
   <div class="uklad" id="uklad">
-    <nav class="drzewo" aria-label="Foldery"><ul role="tree" id="drzewo" aria-label="Foldery"></ul></nav>
+    <div class="bok">
+      <nav class="drzewo" aria-label="Foldery"><ul role="tree" id="drzewo" aria-label="Foldery"></ul></nav>
+      <section class="silnik" aria-label="Obciążenie komputera">
+        <div class="paczek-miejsce" id="paczek"></div>
+        <div class="bieg">
+          <p class="bieg-nazwa"><span id="bieg-nazwa">Drzemka</span> <span id="bieg-procent"></span></p>
+          <p class="bieg-powod" id="bieg-powod">Brak zadań</p>
+        </div>
+        <dl class="mierniki" id="mierniki"></dl>
+      </section>
+    </div>
 
+    <div class="srodek">
     <main class="przegladarka">
       <div class="nawigacja">
         <button id="wstecz" title="Wstecz (Alt+←)" aria-label="Wstecz"><svg><use href="#i-wstecz"/></svg></button>
@@ -83,15 +94,8 @@
       <footer class="stan" id="stan" role="status"></footer>
     </main>
 
+    <div class="baner" id="baner" role="alert" hidden></div>
     <aside class="zadania" id="zadania" aria-label="Zadania">
-      <section class="silnik" aria-label="Obciążenie komputera">
-        <div class="paczek-miejsce" id="paczek"></div>
-        <div class="bieg">
-          <p class="bieg-nazwa"><span id="bieg-nazwa">Drzemka</span> <span id="bieg-procent"></span></p>
-          <p class="bieg-powod" id="bieg-powod">Brak zadań</p>
-        </div>
-        <dl class="mierniki" id="mierniki"></dl>
-      </section>
       <div class="karty" id="karty">
         <div class="grupy" id="grupy" role="status"></div>
         <ol id="trwajace" aria-label="Zadania w toku"></ol>
@@ -100,9 +104,9 @@
         <p class="karty-pusto" id="karty-pusto">Zaznacz pliki i wybierz działanie albo upuść je na okno. Tutaj zobaczysz postęp.</p>
       </div>
     </aside>
+    </div>
   </div>
 
-  <div class="baner" id="baner" role="alert" hidden></div>
   <div class="upuszczanie" id="upuszczanie" hidden><p id="upuszczanie-tekst"></p></div>
   <div class="dymki" id="dymki" aria-live="polite"></div>
 </body>

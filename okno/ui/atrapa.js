@@ -78,7 +78,7 @@ function startSilnika() {
   if (zyje) return;
   zyje = true;
   zad = [];
-  setTimeout(() => wyslij({ typ: "gotowy", wersja: "1.02 (atrapa)" }), 10);
+  setTimeout(() => wyslij({ typ: "gotowy", wersja: "1.03 (atrapa)" }), 10);
   clearInterval(zegar);
   zegar = setInterval(krok, 250);
 }
@@ -150,7 +150,7 @@ function krok() {
     z.zrobione = Math.min(z.wszystko, z.zrobione + v / 4);
     const p = z.zrobione / z.wszystko, zost = (z.wszystko - z.zrobione) / v;
     const etap = { rozpakuj: "Rozpakowanie", sprawdz: "Test", napraw: "Naprawa" }[z.cmd] || (p < .05 ? "Skanowanie" : p < .75 ? (z.cmd === "zaszyfruj" ? "Szyfrowanie" : "Kompresja") : p < .85 ? "Dane naprawcze" : "Test");
-    if (z.zrobione < z.wszystko) wyslij({ typ: "postep", id: z.id, etap, zrobione: z.zrobione, wszystko: z.wszystko, szybkosc: v, zostalo_min: zost * .8, zostalo_max: zost * 1.3, waskie: tik % 40 < 20 ? "CPU" : "dysk", plik: `dokumenty/2024/plik ${tik}.pdf`, wynik_dotad: z.cmd === "spakuj" ? z.zrobione * .43 : 0 });
+    if (z.zrobione < z.wszystko) wyslij({ typ: "postep", id: z.id, etap, zrobione: z.zrobione, wszystko: z.wszystko, szybkosc: v, zostalo_min: zost * .8, zostalo_max: zost * 1.3, waskie: tik % 40 < 20 ? "CPU" : "dysk", plik: Atrapa.plik || `dokumenty/2024/plik ${tik}.pdf`, wynik_dotad: z.cmd === "spakuj" ? z.zrobione * .43 : 0 });
     else zakoncz(z);
   }
   if (tik % 2 === 0) {
@@ -158,13 +158,18 @@ function krok() {
     wyslij({ typ: "stan", bieg: b, procent: [0, 14, 41, 72, 100][b], powod: ["brak zadań", "gra na pełnym ekranie", "przeglądarka używa procesora", "oszczędzam pamięć dla innych programów", "komputer jest wolny, pełna moc"][b], cpu_inne: [6, 71, 38, 19, 5][b], cpu_my: [0, 12, 40, 70, 93][b], ram_wolny: 11 * GB, ram_calosc: 32 * GB, ram_budzet: 9 * GB, ram_zajety: moze.length * 1.1 * GB, watki_aktywne: b * 3, watki_max: 12, bateria: false });
   }
 }
+function usunZrodla(wejscie) {
+  if (Atrapa.zmienione) return { zrodla_usuniete: false, uwaga: "pliki źródłowe zostały, bo w trakcie pakowania coś się w nich zmieniło" };
+  for (const s of wejscie) { const [f, n] = rozbij(s); FOLDERY[f] = lista(f).filter((x) => x.n !== n); }
+  return { zrodla_usuniete: true, uwaga: null };
+}
 function zakoncz(z) {
   zad = zad.filter((x) => x !== z);
   const s = (Date.now() - z.od) / 1000;
   const dodaj = (sciezka, w) => { const [f, n] = rozbij(sciezka); const l = lista(f); if (l && !l.some((x) => x.n === n)) l.push(w(n)); };
   if (z.cmd === "spakuj" || z.cmd === "zaszyfruj") {
     dodaj(z.cel, (n) => P(n, z.wszystko * .43));
-    koniec(z.id, { plik: z.cel, przed: z.wszystko, po: z.wszystko * (z.cmd === "spakuj" ? .43 : 1.03), sekundy: s, plikow: 37, duplikaty: 0, naprawa: z.naprawa, test: "PASS" });
+    koniec(z.id, { plik: z.cel, przed: z.wszystko, po: z.wszystko * (z.cmd === "spakuj" ? .43 : 1.03), sekundy: s, plikow: 37, duplikaty: 0, naprawa: z.naprawa, test: "PASS", ...(z.po_sukcesie === "kosz" && usunZrodla(z.wejscie)) });
   } else if (z.cmd === "rozpakuj") {
     const wada = /uszkodzone/.test(z.archiwum);
     if (wada) return blad(z.id, "Archiwum jest uszkodzone: nie zgadza się suma kontrolna pliku dokumenty/umowa.pdf. Użyj „Sprawdź i napraw”.");
@@ -182,7 +187,7 @@ function zakoncz(z) {
 }
 
 export const Atrapa = (window.Atrapa = {
-  plany, polecenia: [], otwarte: [], wybory: [], przeciagniete: [], akcje: [], ile: 0, predkosc: 90, naraz: 3, bieg: undefined, uszkodzone: "do_naprawy",
+  plany, polecenia: [], otwarte: [], wybory: [], przeciagniete: [], akcje: [], ile: 0, predkosc: 90, naraz: 3, bieg: undefined, plik: "", uszkodzone: "do_naprawy",
   upusc: (paths) => { upuszczenie({ type: "enter", paths, position: { x: 1, y: 1 } }); setTimeout(() => upuszczenie({ type: "drop", paths, position: { x: 1, y: 1 } }), 30); },
   nad: (paths) => upuszczenie({ type: "enter", paths }), poza: () => upuszczenie({ type: "leave" }),
   awaria: (kod = 101, szczegoly = "thread 'main' panicked") => { const k = kanal; zyje = false; k.onmessage({ typ: "silnik_koniec", kod, szczegoly }); },

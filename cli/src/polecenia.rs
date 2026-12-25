@@ -325,7 +325,7 @@ fn rozpakuj_dowolne(p: &Polecenie, pr: &Praca) -> Wynik<Value> {
     if p.po_sukcesie == "kosz" {
         // tylko pełne, bezbłędne rozpakowanie całości pozwala ruszyć archiwum
         if pom.is_empty() && p.wybrane.is_none() && !pr.st.anulowane() {
-            match crate::system::do_kosza(&wszystkie_czesci(we)) {
+            match crate::system::do_kosza(&wszystkie_czesci(we), "archiwum zostało na miejscu") {
                 Ok(()) => usuniete = true,
                 Err(e) => uwaga = Some(e),
             }
@@ -376,6 +376,57 @@ fn harmonogram() -> Wynik<harmonogram::Harmonogram> {
     Ok(harmonogram::Harmonogram::nowy(ja.with_file_name("harmonogram.json"), program, arg))
 }
 
+type Zrodla = Vec<(PathBuf, Option<(u64, (i64, u32))>)>;
+/// Pliki (z rozmiarem i czasem zmiany) oraz foldery, które mają trafić do archiwum.
+fn stan_zrodel(p: &Polecenie) -> Wynik<Zrodla> {
+    let mut w: Zrodla = pakuj::zbierz(&p.wejscia(), &[])?.0.into_iter().map(|x| (x.sciezka, (!x.folder).then_some((x.rozm, x.czas)))).collect();
+    w.sort();
+    Ok(w)
+}
+/// Czy `x` to `folder` albo leży w nim. Gdy nie da się ustalić, odpowiada „tak”, bo wtedy niczego nie usuwamy.
+fn w_srodku(x: &Path, folder: &Path) -> bool {
+    match (x.canonicalize(), folder.canonicalize()) {
+        (Ok(x), Ok(f)) => x.starts_with(f),
+        _ => true,
+    }
+}
+/// Przenosi źródła do Kosza, ale tylko gdy sprawdzone archiwum zawiera dokładnie to, co leży na dysku.
+fn zrodla_do_kosza(p: &Polecenie, przed: &Zrodla, w: &Value, pr: &Praca) -> Wynik<()> {
+    let zostaly = |dlaczego: &str| blad(format!("pliki źródłowe zostały, bo {dlaczego}"));
+    if w["test"] != "PASS" {
+        return zostaly("archiwum nie było sprawdzone testem odczytu");
+    }
+    if w["pominiete"].as_array().is_none_or(|x| !x.is_empty()) || w["plikow"].as_u64() != Some(przed.iter().filter(|x| x.1.is_some()).count() as u64) {
+        return zostaly("nie wszystkie udało się spakować");
+    }
+    let we = p.wejscia().iter().map(std::path::absolute).collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
+    if we.iter().any(|x| x.parent().is_none()) {
+        return zostaly("całego dysku nie można przenieść do Kosza");
+    }
+    let archiwum = w["plik"].as_str().unwrap_or_default();
+    if we.iter().any(|x| w_srodku(Path::new(archiwum), x)) {
+        return zostaly("archiwum leży w pakowanym folderze");
+    }
+    if p.klucze.iter().chain([&p.plik_klucz]).filter(|k| !k.is_empty()).any(|k| we.iter().any(|x| w_srodku(Path::new(k), x))) {
+        return zostaly("jest wśród nich klucz do tego archiwum");
+    }
+    // wskazany osobno plik z folderu, który też jest na liście, zniknie razem z nim
+    let mut lista: Vec<PathBuf> = vec![];
+    for (i, x) in we.iter().enumerate() {
+        if !we.iter().enumerate().any(|(j, y)| j != i && w_srodku(x, y) && (j < i || !w_srodku(y, x))) {
+            lista.push(x.clone());
+        }
+    }
+    if stan_zrodel(p).ok().as_ref() != Some(przed) {
+        return zostaly("w trakcie pakowania coś się w nich zmieniło");
+    }
+    if pr.st.anulowane() {
+        return zostaly("zadanie anulowano");
+    }
+    pr.postep.etap("Przenoszenie do Kosza", 0);
+    crate::system::do_kosza(&lista, "pliki źródłowe zostały na miejscu")
+}
+
 pub fn wykonaj(p: &Polecenie, pr: &Praca, pam: &Pamiec) -> Wynik<Value> {
     let we = Path::new(&p.archiwum);
     match p.cmd.as_str() {
@@ -391,8 +442,18 @@ pub fn wykonaj(p: &Polecenie, pr: &Praca, pam: &Pamiec) -> Wynik<Value> {
             if p.cel.is_empty() {
                 return blad("podaj nazwę archiwum");
             }
+            // stan sprzed pakowania: późniejsza zmiana w źródłach zatrzyma ich usunięcie
+            let przed = if p.po_sukcesie == "kosz" { Some(stan_zrodel(&p)?) } else { None };
+            let dokoncz = |mut w: Value| {
+                if let Some(s) = &przed {
+                    let r = zrodla_do_kosza(&p, s, &w, pr);
+                    w["zrodla_usuniete"] = r.is_ok().into();
+                    w["uwaga"] = json!(r.err());
+                }
+                w
+            };
             if p.format != "szw" {
-                return spakuj_obcy(&p, pr);
+                return spakuj_obcy(&p, pr).map(dokoncz);
             }
             let op = pakuj::Opcje {
                 poziom: p.poziom, duplikaty: p.duplikaty, wnetrze: p.wnetrze, filtry: p.filtry, naprawa: p.naprawa, krypto: p.krypto()?,
@@ -400,7 +461,7 @@ pub fn wykonaj(p: &Polecenie, pr: &Praca, pam: &Pamiec) -> Wynik<Value> {
             };
             let w = pakuj::pakuj(&p.wejscia(), Path::new(&p.cel), op, pr)?;
             pam.naucz(&p, &w);
-            serde_json::to_value(w).map_err(|e| e.to_string())
+            serde_json::to_value(w).map_err(|e| e.to_string()).map(dokoncz)
         }
         "rozpakuj" | "odszyfruj" => rozpakuj_dowolne(p, pr),
         "lista" => lista(p),

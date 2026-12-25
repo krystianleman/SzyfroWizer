@@ -436,7 +436,7 @@ def zadania_pauza_kolejnosc_anuluj(s):
     s.p.get_by_text("Zostało").first.wait_for()
     s.p.wait_for_timeout(1500)
     s.zrzut("16_zadania")
-    # pasek zadań: szeroki, karty z równymi marginesami i nic nie wychodzi poza krawędź
+    # dolny pasek: karty z równymi marginesami i nic nie wychodzi poza krawędź
     m = s.p.evaluate("""(() => { const z = document.getElementById('zadania').getBoundingClientRect(), k = document.querySelector('#trwajace .karta').getBoundingClientRect();
       return [z.width, k.left - z.left, z.right - k.right, [...document.querySelectorAll('#mierniki dd, .karta-etap, .bieg-powod')].every(e => e.scrollWidth <= e.clientWidth + 1)]; })()""")
     assert m[0] >= 380 and abs(m[1] - m[2]) <= 4 and m[3], m
@@ -465,6 +465,84 @@ def zadania_pauza_kolejnosc_anuluj(s):
     s.czekaj("document.querySelectorAll('#zakonczone .karta').length === 1")
     assert "anulowane" in s.p.inner_text("#zakonczone")
     assert s.p.evaluate("Atrapa.ile") == 2
+
+
+@test
+def uklad_dolny_pasek(s):
+    """Zadania na dole: rosną do połowy, potem przewijanie w pionie; długa ścieżka nie rozpycha karty; obciążenie na dole lewego paska."""
+    s.p.evaluate("Atrapa.predkosc = 1; Atrapa.plik = 'Wideo/Anime/' + 'bardzo długa nazwa pliku '.repeat(30) + '.mkv'")
+    miary = """(() => { const r = q => document.querySelector(q).getBoundingClientRect(), z = r('#zadania'), b = r('.bok'), k = r('.srodek'), m = r('.silnik'), l = document.getElementById('karty');
+      return { zad: z.height, cale: k.height, dol: Math.abs(z.bottom - innerHeight), lewo: z.left - b.right, prawo: innerWidth - k.right, silnik: Math.abs(m.bottom - innerHeight), silnikX: m.right - b.right, bok: b.width,
+        poziomo: l.scrollWidth - l.clientWidth, pionowo: l.scrollHeight - l.clientHeight, strona: document.documentElement.scrollWidth - innerWidth }; })()"""
+    pusty = s.p.evaluate(miary)
+    assert pusty["zad"] < 60 and pusty["bok"] > 216, pusty
+    def dodaj(ile, od):
+        s.p.evaluate("([n, od]) => import('./zadania.js').then(z => { for (let i = 0; i < n; i++) z.zlec({ rodzaj: 'spakuj', nazwa: 'Wideo ' + (od + i) + '.szw', cmd: { cmd: 'spakuj', wejscie: [], cel: 'E:\\\\w' + (od + i) + '.szw' } }); })", [ile, od])
+        s.p.wait_for_timeout(900)
+        return s.p.evaluate(miary)
+    jeden = dodaj(1, 0)
+    s.zrzut("16b_jedno_zadanie")
+    assert pusty["zad"] < jeden["zad"] < 130 and jeden["pionowo"] <= 0, jeden
+    duzo = dodaj(8, 1)
+    s.zrzut("16c_wiele_zadan")
+    assert abs(duzo["zad"] - duzo["cale"] / 2) < 2 and duzo["pionowo"] > 0, duzo
+    for szer, wys in ((1240, 780), (1000, 600), (800, 600), (640, 420)):
+        s.p.set_viewport_size({"width": szer, "height": wys})
+        s.p.wait_for_timeout(150)
+        m = s.p.evaluate(miary)
+        s.zrzut(f"16d_{szer}")
+        assert m["poziomo"] <= 0 and m["strona"] <= 0 and m["prawo"] < 1 and m["silnik"] < 1 and m["zad"] <= m["cale"] / 2 + 1, (szer, m)
+        assert (szer <= 760 or m["dol"] < 1 and abs(m["lewo"]) < 1), (szer, m)
+        assert s.p.locator("#lista").bounding_box()["height"] > 60, szer
+    s.p.keyboard.press("Control+j")
+    assert not s.p.locator("#zadania").is_visible() and s.p.locator("#mierniki").is_visible()
+
+
+@test
+def usuwanie_zrodel(s):
+    """Opcja jest wyłączona, niezapamiętywana i wymusza test odczytu."""
+    s.p.evaluate("Atrapa.predkosc = 5000")
+    s.folder("Dane (D:)", "Projekty")
+    def okno(n):
+        s.wiersz(n).click()
+        s.p.click("[data-akcja=spakuj]")
+        d = s.dialog()
+        d.get_by_role("tab", name="Ochrona").click()
+        d.get_by_label("Po zakończeniu sprawdź").uncheck()
+        d.get_by_role("tab", name="Cel").click()
+        o = d.get_by_label("Usuń pliki źródłowe po archiwizacji")
+        assert not o.is_checked()
+        return d, o
+    d, o = okno("Umowy")
+    o.check()
+    s.zrzut("10a_usun_zrodla")
+    d.get_by_role("tab", name="Ochrona").click()
+    t = d.get_by_label("Po zakończeniu sprawdź")
+    assert t.is_checked() and t.is_disabled()
+    d.get_by_role("tab", name="Cel").click()
+    d.get_by_label("Folder", exact=True).fill("D:\\Projekty\\Umowy")
+    d.get_by_role("button", name="Spakuj", exact=True).click()
+    d.get_by_text("Archiwum powstałoby w folderze, który ma zostać usunięty").wait_for()
+    assert not s.polecenia("spakuj")
+    d.get_by_label("Folder", exact=True).fill("D:\\Projekty")
+    d.get_by_role("button", name="Spakuj", exact=True).click()
+    s.p.get_by_text("Pliki źródłowe przeniesione do Kosza.").wait_for()
+    s.zrzut("16e_zrodla_usuniete")
+    c = s.polecenia("spakuj")[-1]
+    assert c["po_sukcesie"] == "kosz" and c["test_po"] is True, c
+    s.czekaj("![...document.querySelectorAll('.wiersz:not([hidden]) .nazwa span')].some(x => x.textContent === 'Umowy')")
+    assert "po_sukcesie" not in s.p.evaluate("JSON.stringify(localStorage)")
+    # silnik odmówił: karta mówi dlaczego
+    s.p.evaluate("Atrapa.zmienione = true")
+    d, o = okno("Strona")
+    o.check()
+    d.get_by_role("button", name="Spakuj", exact=True).click()
+    s.p.get_by_text("Pliki źródłowe zostały, bo w trakcie pakowania").wait_for()
+    # bez zaznaczenia polecenie nie ma tego pola
+    d, o = okno("nagranie.wav")
+    d.get_by_role("button", name="Spakuj", exact=True).click()
+    s.czekaj("Atrapa.polecenia.filter(x => x.cmd === 'spakuj').length === 3")
+    assert "po_sukcesie" not in s.polecenia("spakuj")[-1]
 
 
 @test

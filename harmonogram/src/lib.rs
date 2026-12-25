@@ -335,6 +335,8 @@ impl Harmonogram {
         m.insert("cel".into(), nowe.to_string_lossy().into_owned().into());
         // bez testu odczytu nie wolno zastąpić dobrego archiwum
         m.insert("test_po".into(), true.into());
+        // następny termin nie miałby czego archiwizować
+        m.remove("po_sukcesie");
         // pozostałość po wyłączeniu komputera w trakcie
         let _ = std::fs::remove_file(&nowe);
         let r = pakuj(m)?;

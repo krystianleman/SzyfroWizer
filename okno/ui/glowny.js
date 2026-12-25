@@ -205,7 +205,7 @@ function pasekZadan(na) {
   u.classList.toggle("bez-zadan", !pokaz);
   $("przelacz-zadania").setAttribute("aria-expanded", String(pokaz));
 }
-$("przelacz-zadania").onclick = () => { pasekZadan(); if (innerWidth > 900) pamietaj("zadania", !$("uklad").classList.contains("bez-zadan")); };
+$("przelacz-zadania").onclick = () => { pasekZadan(); pamietaj("zadania", !$("uklad").classList.contains("bez-zadan")); };
 
 addEventListener("keydown", (e) => {
   const k = e.key.toLowerCase();
@@ -230,12 +230,13 @@ addEventListener("contextmenu", (e) => { if (!e.target.matches("input")) e.preve
 
 // ---------- start ----------
 
-pasekZadan(innerWidth > 900 && przypomnij("zadania", true));
+pasekZadan(przypomnij("zadania", true));
 await Zad.start({
   naKoniec: (z, m) => {
     const w = m.wynik || {};
     if (m.ok) {
       Eks.odswiezGdy(z.rodzaj === "rozpakuj" || z.rodzaj === "odszyfruj" ? folderPliku(w.folder || z.cmd.cel) : folderPliku(w.plik || z.cmd.cel || ""));
+      if (w.zrodla_usuniete) new Set(z.cmd.wejscie.map(folderPliku)).forEach(Eks.odswiezGdy);
       if (z.cmd.archiwum) Eks.odswiezGdy(w.archiwum_usuniete ? folderPliku(z.cmd.archiwum) : "");
     }
     if ($("uklad").classList.contains("bez-zadan")) dymek(m.ok ? `Gotowe: ${z.nazwa}` : m.anulowane ? `Anulowano: ${z.nazwa}` : `Błąd: ${z.nazwa}. Szczegóły w panelu zadań.`);

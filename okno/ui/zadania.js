@@ -1,4 +1,4 @@
-// Pasek zadań: karty, kolejność, obciążenie komputera.
+// Dolny pasek zadań: karty, kolejność, obciążenie komputera.
 import { $, el, ikona, przycisk, bajty, bajtyOdDo, czas, czasOdDo, plikow, archiwow, toSzw, nazwaPliku, folderPliku, dymek, odmiana } from "./pomoc.js";
 import { Silnik, wywolaj, bezZnacznika } from "./most.js";
 import { zapytajOHaslo, otwarte } from "./okienka.js";
@@ -154,6 +154,8 @@ function wynik(z, w, pisz) {
     if (w.test === "PASS") pisz("dobrze", "Test odczytu: wszystko się zgadza.");
     else if (w.test && w.test !== "NOT_RUN") { z.uwagi = true; pisz("zle", "Test odczytu nie przeszedł: " + w.test + ". Nie usuwaj oryginałów."); }
     else pisz("uwaga", "Bez testu odczytu.");
+    if (w.zrodla_usuniete) pisz("dobrze", "Pliki źródłowe przeniesione do Kosza.");
+    else if (z.cmd.po_sukcesie === "kosz") { z.uwagi = true; pisz("uwaga", w.uwaga ? w.uwaga[0].toUpperCase() + w.uwaga.slice(1) + "." : "Pliki źródłowe zostały na miejscu."); }
     listaUwag(z, w.pominiete, (n) => `Nie spakowano ${plikow(n)}`);
     pokaz(w.plik || z.cmd.cel);
   } else if (z.rodzaj === "rozpakuj" || z.rodzaj === "odszyfruj") {

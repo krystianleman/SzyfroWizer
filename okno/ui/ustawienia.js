@@ -280,7 +280,7 @@ export async function oknoPakowania(pliki, { rodzaj = "spakuj", ustawienia = nul
   const grupaN = noweIdPola();
   const naprawaEl = el("fieldset", { class: "grupa" }, el("legend", {}, "Dane naprawcze"), [[0, "Bez danych naprawczych", "Uszkodzenie zostanie wykryte, ale nie da się go naprawić."], [3, "3% (zalecane)", "Naprawi drobne uszkodzenia dysku lub pendrive’a."], [10, "10%", "Dla ważnych kopii na starszych nośnikach."], [25, "25%", "Dla archiwum na lata. Plik będzie większy o ćwierć."]]
     .map(([v, t, o]) => opcja(grupaN, v, u.naprawa === v, t, o, () => { u.naprawa = v; odswiezPrognoze(200); })));
-  const testPo = zaznacz(u.test_po, "Po zakończeniu sprawdź, czy archiwum da się odczytać", "Trwa dłużej, ale daje pewność przed usunięciem oryginałów.", (v) => { u.test_po = v; odswiezPrognoze(200); }).el;
+  const testPoW = zaznacz(u.test_po, "Po zakończeniu sprawdź, czy archiwum da się odczytać", "Trwa dłużej, ale daje pewność przed usunięciem oryginałów.", (v) => { u.test_po = v; odswiezPrognoze(200); }), testPo = testPoW.el;
   const notaOchrona = el("p", { class: "nota" }, "Dane naprawcze i szyfrowanie nazw ma tylko format SZW.");
   const zOchrona = el("div", { class: "zakladka" }, notaOchrona, naprawaEl, testPo, el("p", { class: "pomoc" }, "Dane naprawcze nie chronią przed utratą całego dysku. Druga kopia w innym miejscu nadal jest potrzebna."));
 
@@ -294,14 +294,21 @@ export async function oknoPakowania(pliki, { rodzaj = "spakuj", ustawienia = nul
   const czesciEl = lista(CZESCI, CZESCI.some((c) => c[0] === u.czesci_mb) ? u.czesci_mb : -1, (v) => { inny.hidden = v !== "-1"; u.czesci_mb = v === "-1" ? +inny.value || 0 : +v; });
   inny.hidden = czesciEl.value !== "-1";
   if (!inny.hidden) inny.value = u.czesci_mb;
+  // za każdym razem od nowa: nie trafia do profilu ani do zapamiętanych ustawień
+  let usunZrodla = false;
+  const usunEl = zaznacz(false, "Usuń pliki źródłowe po archiwizacji", "Trafią do Kosza, ale dopiero gdy archiwum przejdzie test odczytu. Przy błędzie, pominiętym pliku, zmianie w trakcie lub anulowaniu zostają na miejscu. Gdy nie mieszczą się w Koszu, Windows zapyta, czy usunąć je na zawsze.", (v) => {
+    usunZrodla = v;
+    if (v && !u.test_po) { u.test_po = testPoW.p.checked = true; odswiezPrognoze(200); }
+    testPoW.p.disabled = v;
+  }).el;
   const pelna = el("p", { class: "pomoc sciezka-tekst" });
   const plikiEl = el("ul", { class: "lista-plikow", "aria-label": "Pliki do spakowania" });
   const poleFormatu = pole("Format", formatEl);
   poleFormatu.hidden = szyfrowanie;
-  const zCel = el("div", { class: "zakladka" }, pole("Nazwa archiwum", nazwa), pole("Folder", folder.el), pelna, el("div", { class: "siatka" }, poleFormatu, el("div", { class: "pole" }, pole("Podział na części", czesciEl), inny)),
+  const zCel = el("div", { class: "zakladka" }, pole("Nazwa archiwum", nazwa), pole("Folder", folder.el), pelna, el("div", { class: "siatka" }, poleFormatu, el("div", { class: "pole" }, pole("Podział na części", czesciEl), inny)), usunEl,
     el("div", {}, el("p", { class: "etykieta" }, "Zawartość"), plikiEl));
 
-  if (plan) { testPo.hidden = true; czesciEl.parentElement.parentElement.hidden = true; }
+  if (plan) { testPo.hidden = usunEl.hidden = true; czesciEl.parentElement.parentElement.hidden = true; }
   const sciezkaCelu = () => polacz(folder.we.value.trim(), nazwa.value.trim() + roz(u.format));
   function rysujPliki() {
     plikiEl.replaceChildren(...wejscie.slice(0, 300).map((p) => el("li", {}, ikona("plik"), el("span", { title: p }, nazwaPliku(p)), wejscie.length > 1 && el("button", { type: "button", "aria-label": "Usuń z listy: " + nazwaPliku(p), title: "Usuń z listy", onclick: () => { wejscie = wejscie.filter((x) => x !== p); rysujPliki(); odswiezPrognoze(300); } }, ikona("zamknij")))),
@@ -397,6 +404,12 @@ export async function oknoPakowania(pliki, { rodzaj = "spakuj", ustawienia = nul
     if (brak) return zle("cel", "Nie ma już pliku: " + brak.sciezka);
     if (wejscie.some((w) => w.toLowerCase() === c.toLowerCase())) return zle("cel", "Archiwum nie może nadpisać pliku, który pakujesz.", nazwa);
     if (!o && u.czesci_mb > 0 && czesc.istnieje) return zle("cel", "Istnieją już części archiwum o tej nazwie. Usuń je albo wybierz inną nazwę.", nazwa);
+    if (usunZrodla) {
+      const wZrodle = (p) => wejscie.some((w) => (p.toLowerCase() + "\\").startsWith(w.toLowerCase().replace(/\\+$/, "") + "\\"));
+      if (wejscie.some((w) => /^[a-z]:\\*$/i.test(w))) return zle("cel", "Całego dysku nie można przenieść do Kosza. Odznacz usuwanie plików źródłowych.");
+      if (wZrodle(c)) return zle("cel", "Archiwum powstałoby w folderze, który ma zostać usunięty. Wybierz inny folder.", folder.we);
+      if ([...zam.klucze, zam.plik_klucz].some((k) => k && wZrodle(k))) return zle("cel", "Wśród usuwanych plików jest klucz do tego archiwum. Przenieś go w inne miejsce.");
+    }
     if (jest.istnieje) {
       if (jest.folder) return zle("cel", "Istnieje już folder o tej nazwie.", nazwa);
       if (!(await zapytajO("Zastąpić istniejący plik?", ["Ten plik już istnieje i zostanie zastąpiony:", el("p", { class: "sciezka-tekst" }, c)], [["Anuluj", false], ["Zastąp", true, "glowny"]]))) return;
@@ -407,7 +420,7 @@ export async function oknoPakowania(pliki, { rodzaj = "spakuj", ustawienia = nul
     if (!u.szyfr) uk.ukryj_nazwy = false;
     if (o) uk.naprawa = 0;
     if (!szyfrowanie) pamietaj("pakowanie", { ...u, szyfr: "" });
-    zlec({ rodzaj, nazwa: nazwaPliku(c), uklad: { typ: rodzaj, wejscie, u: { ...u }, cel: c }, cmd: { cmd: rodzaj, wejscie, cel: c, ...uk, ...zam } });
+    zlec({ rodzaj, nazwa: nazwaPliku(c), uklad: { typ: rodzaj, wejscie, u: { ...u }, cel: c }, cmd: { cmd: rodzaj, wejscie, cel: c, ...uk, ...zam, ...(usunZrodla && { test_po: true, po_sukcesie: "kosz" }) } });
     d.zamknij();
   }
 

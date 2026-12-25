@@ -307,6 +307,55 @@ def test_grupy_i_kosz(f):
     s.zamknij()
 
 
+def test_zrodla_do_kosza(f):
+    def zostaly(w, d, slowo):
+        assert w['ok'] and w['wynik']['zrodla_usuniete'] is False and slowo in w['wynik']['uwaga'] and d.exists(), w
+    # szw, zip, 7z: folder i osobny plik, w tym plik z folderu będącego na liście
+    for r in ('szw', 'zip', '7z'):
+        d, p = dane(f / f'd_{r}', 0.2), f / f'p_{r}.txt'
+        p.write_text('osobny')
+        o = odcisk(d)
+        w = js('spakuj', f / f'a.{r}', d / 'zażółć.txt', d, p, '--format', r, '--do-kosza')
+        assert w['wynik']['zrodla_usuniete'] is True and w['wynik']['uwaga'] is None and not d.exists() and not p.exists(), w
+        szw('rozpakuj', f / f'a.{r}', f / f'wy_{r}')
+        assert odcisk(f / f'wy_{r}/d_{r}') == o and (f / f'wy_{r}/p_{r}.txt').read_text() == 'osobny'
+    d = dane(f / 'd', 0.2)
+    # bez opcji nic nie znika
+    assert 'zrodla_usuniete' not in js('spakuj', f / 'b0.szw', d)['wynik'] and d.exists()
+    zostaly(js('spakuj', f / 'b1.szw', d, '--do-kosza', '--bez-testu'), d, 'testem odczytu')
+    zostaly(js('spakuj', d / 'b2.szw', d, '--do-kosza'), d, 'w pakowanym folderze')
+    (d / 'b2.szw').unlink()
+    szw('klucz-nowy', d / 'k.szwklucz')
+    zostaly(js('spakuj', f / 'b3.szw', d, '--do-kosza', '--klucz', d / 'k.szwklucz'), d, 'klucz')
+    # plik zablokowany przez inny program: niepełne archiwum
+    import ctypes
+    k = ctypes.WinDLL('kernel32', use_last_error=True)
+    k.CreateFileW.restype = ctypes.c_void_p
+    h = k.CreateFileW(str(d / 'zażółć.txt'), 0x80000000, 0, None, 3, 0, None)
+    try:
+        zostaly(js('spakuj', f / 'b4.szw', d, '--do-kosza'), d, 'nie wszystkie')
+    finally:
+        k.CloseHandle(ctypes.c_void_p(h))
+    # dopisany w trakcie plik zatrzymuje usunięcie; anulowanie też
+    e = f / 'e'
+    e.mkdir()
+    (e / 'los.bin').write_bytes(random.Random(5).randbytes(60_000_000))
+    s = Serwer()
+    s.slij({'cmd': 'spakuj', 'id': 'z1', 'wejscie': [str(e)], 'cel': str(f / 'b5.szw'), 'poziom': 9, 'po_sukcesie': 'kosz'})
+    s.czekaj(lambda w: w['typ'] == 'postep' and w['id'] == 'z1' and w['etap'] == 'Kompresja' and w['zrobione'] > 0)
+    (e / 'nowy.txt').write_text('dopisany w trakcie')
+    zostaly(s.koniec('z1'), e, 'zmieniło')
+    s.slij({'cmd': 'spakuj', 'id': 'z2', 'wejscie': [str(e)], 'cel': str(f / 'b6.szw'), 'poziom': 9, 'po_sukcesie': 'kosz'})
+    s.czekaj(lambda w: w['typ'] == 'postep' and w['id'] == 'z2')
+    s.slij({'cmd': 'anuluj', 'id': 'z2'})
+    assert s.koniec('z2')['anulowane'] and (e / 'los.bin').exists() and not (f / 'b6.szw').exists()
+    s.zamknij()
+    # części
+    w = js('spakuj', f / 'cz.szw', e, '--poziom', 1, '--czesci-mb', 20, '--do-kosza')
+    assert w['wynik']['zrodla_usuniete'] and not e.exists() and (f / 'cz.szw.002').exists(), w
+    szw('harmonogram-dodaj', 'x', f, d, '--do-kosza', ok=False)
+
+
 def test_brak_pamieci(f):
     # mały budżet RAM: zadania czekają, ale wszystkie się kończą
     d = dane(f / 'dane', 3)

@@ -40,14 +40,18 @@ fn dysk(p: &Path) -> Option<char> {
 }
 
 /// Do Kosza trafiają tylko pliki z dysków stałych: pendrive i sieć nie mają Kosza i skasowałyby plik na zawsze.
-pub fn do_kosza(pliki: &[PathBuf]) -> Result<(), String> {
-    for p in pliki {
-        let p = std::path::absolute(p).map_err(|e| e.to_string())?;
-        let Some(d) = dysk(&p) else { return Err("ten dysk nie ma Kosza, archiwum zostało na miejscu".into()) };
+/// `zostaje`: co dopisać do odmowy, np. „archiwum zostało na miejscu”.
+pub fn do_kosza(pliki: &[PathBuf], zostaje: &str) -> Result<(), String> {
+    let pliki = pliki.iter().map(std::path::absolute).collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
+    // najpierw wszystkie dyski, żeby nie zatrzymać się w połowie listy
+    for p in &pliki {
+        let Some(d) = dysk(p) else { return Err(format!("ten dysk nie ma Kosza, {zostaje}")) };
         // SAFETY: tekst zakończony zerem
         if unsafe { GetDriveTypeW(w(format!("{d}:\\").as_ref()).as_ptr()) } != 3 {
-            return Err("ten dysk nie ma Kosza, archiwum zostało na miejscu".into());
+            return Err(format!("ten dysk nie ma Kosza, {zostaje}"));
         }
+    }
+    for p in &pliki {
         let mut z = w(p.as_os_str());
         z.push(0);
         // ALLOWUNDO | NOCONFIRMATION | SILENT | NOERRORUI | WANTNUKEWARNING

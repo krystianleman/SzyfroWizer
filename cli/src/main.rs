@@ -11,14 +11,15 @@ use serde_json::{json, Map, Value};
 use std::process::ExitCode;
 use std::sync::atomic::Ordering::Relaxed;
 
-pub const WERSJA: &str = "1.02";
-const POMOC: &str = "SzyfroWizer 1.02
+pub const WERSJA: &str = "1.03";
+const POMOC: &str = "SzyfroWizer 1.03
 
 szw spakuj ARCHIWUM PLIK...        --poziom 0-12 (6)  --naprawa 0-100 (3)  --format szw|zip|7z|tar|tar.gz|tar.xz|tar.zst
                                    --szyfr NAZWA  --haslo H  --plik-klucz P  --klucz P (.szwklucz lub .szwpub, można powtarzać)
                                    --bez-hasla komputer (otwiera się samo na tym komputerze) | otwarte (otworzy każdy, bez ochrony)
                                    --kdf argon2id|scrypt|pbkdf2  --sila 0-2  --nazwy-jawne  --czesci-mb N  --slownik-mb N  --watki N
                                    --bez-duplikatow  --bez-wnetrza  --bez-filtrow  --bez-testu
+                                   --do-kosza (po udanym teście odczytu pliki źródłowe trafiają do Kosza)
 szw rozpakuj ARCHIWUM FOLDER [NAZWA...]   --kolizja nazwa|nadpisz|pomin  --do-kosza
 szw lista ARCHIWUM                 szw info ARCHIWUM            szw sprawdz ARCHIWUM
 szw napraw ARCHIWUM NOWY_PLIK      szw prognoza PLIK...
@@ -106,6 +107,9 @@ fn zbuduj(arg: &[String]) -> Result<(Polecenie, bool), String> {
             let pelna = |p: String| std::path::absolute(&p).map(|p| p.to_string_lossy().into_owned()).map_err(|e| e.to_string());
             let wejscie = poz.map(pelna).collect::<Result<Vec<_>, _>>()?;
             let mut w = Map::new();
+            if m.contains_key("po_sukcesie") {
+                return Err("--do-kosza nie działa w automatycznej archiwizacji".into());
+            }
             let dzien = m.remove("dzien").unwrap_or(1.into());
             w.insert("kiedy".into(), json!({"co": m.remove("kiedy").unwrap_or("codziennie".into()), "godzina": m.remove("godzina").unwrap_or("18:00".into()), "dzien_tygodnia": dzien, "dzien_miesiaca": dzien}));
             w.insert("zostaw".into(), m.remove("zostaw").unwrap_or(0.into()));
@@ -184,6 +188,9 @@ fn pokaz(cmd: &str, w: &Value) {
         "spakuj" | "zaszyfruj" => {
             let (a, b) = (w["przed"].as_f64().unwrap_or(0.0), w["po"].as_f64().unwrap_or(0.0));
             println!("{} plików, {} → {} ({:.1}%), {:.1} s, test odczytu: {}", w["plikow"], mb(&w["przed"]), mb(&w["po"]), if a > 0.0 { b * 100.0 / a } else { 100.0 }, w["sekundy"].as_f64().unwrap_or(0.0), w["test"].as_str().unwrap_or(""));
+            if w["zrodla_usuniete"] == true {
+                println!("pliki źródłowe przeniesione do Kosza");
+            }
         }
         "harmonogram_lista" => {
             for x in w["wpisy"].as_array().into_iter().flatten() {
