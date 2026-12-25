@@ -25,11 +25,11 @@ export function okienko({ tytul, zawartosc, dol, klasa = "", przyZamknieciu, dod
 export const otwarte = () => document.querySelector("dialog[open]") !== null;
 
 /** Pytanie z kilkoma odpowiedziami; zwraca wartość wybranej albo null po zamknięciu. */
-export function zapytajO(tytul, tresc, odpowiedzi) {
+export function zapytajO(tytul, tresc, odpowiedzi, szerokosc = "") {
   return new Promise((ok) => {
     let wynik = null;
     const d = okienko({
-      tytul, klasa: "male",
+      tytul, klasa: "male " + szerokosc,
       zawartosc: el("div", { class: "d-tresc" }, ...[tresc].flat().map((t) => (typeof t === "string" ? el("p", {}, t) : t))),
       dol: el("div", { class: "d-dol" }, odpowiedzi.map(([tekst, wartosc, klasa]) => przycisk(tekst, () => { wynik = wartosc; d.zamknij(); }, klasa || ""))),
       przyZamknieciu: () => ok(wynik),

@@ -41,11 +41,17 @@ struct Dane {
     spakowany: u64,
     czas: Option<SystemTime>,
     metoda: CompressionMethod,
+    crc: u32,
+}
+
+fn bez_zer(n: &[u8]) -> &[u8] {
+    &n[..n.iter().rposition(|b| *b != 0).map_or(0, |i| i + 1)]
 }
 
 fn dane(a: &mut Archiwum, i: usize) -> Wynik<Dane> {
     let f = a.by_index_raw(i).map_err(opis)?;
-    let surowa = system::dekoduj(f.name_raw());
+    // część programów dopisuje do nazwy końcowe zera (Windows i WinRAR je pomijają); zero w środku nadal odrzuca `bezpieczna_sciezka`
+    let surowa = system::dekoduj(bez_zer(f.name_raw()));
     let mut czas = None;
     let mut aes = false;
     for pole in f.extra_data_fields() {
@@ -74,6 +80,7 @@ fn dane(a: &mut Archiwum, i: usize) -> Wynik<Dane> {
         spakowany: f.compressed_size(),
         czas,
         metoda: f.compression(),
+        crc: f.crc32(),
     })
 }
 
@@ -224,6 +231,11 @@ pub fn przejdz(plik: &Path, haslo: Option<&str>, odb: &mut Odbior) -> Wynik<()> 
             odb.dowiazanie(&d.nazwa);
             continue;
         }
+        // AES w odmianie AE-2 nie podaje sumy: taki plik rozpakuje się jeszcze raz i zostanie porównany
+        if (!d.aes || d.crc != 0) && odb.juz_jest(&d.nazwa, d.rozmiar, d.crc) {
+            odb.krok(&d.nazwa)?;
+            continue;
+        }
         sprawdz_slownik(&mut a, i, &d)?;
         let otwarty = match (&klucz, d.zaszyfrowany) {
             (Some(k), true) => a.by_index_decrypt(i, k),
@@ -231,6 +243,7 @@ pub fn przejdz(plik: &Path, haslo: Option<&str>, odb: &mut Odbior) -> Wynik<()> 
         };
         let mut f = match otwarty {
             Ok(f) => f,
+            Err(ZipError::Io(e)) if crate::dysk_zniknal(&e.to_string()) => return Err(format!("Błąd odczytu archiwum: {e}")),
             Err(ZipError::Io(e)) => {
                 uszkodzone.push(format!("{} ({e})", d.nazwa));
                 continue;
@@ -248,6 +261,7 @@ pub fn przejdz(plik: &Path, haslo: Option<&str>, odb: &mut Odbior) -> Wynik<()> 
         drop(f);
         match (wynik, zly.into_inner()) {
             (Ok(()), _) => udane_z_haslem |= d.zaszyfrowany,
+            (Err(_), Some(powod)) if crate::dysk_zniknal(&powod) => return Err(format!("Błąd odczytu archiwum: {powod}")),
             (Err(_), Some(_)) if moze_haslo => return Err(ZLE_HASLO.into()),
             (Err(_), Some(powod)) => uszkodzone.push(format!("{} ({powod})", d.nazwa)),
             (Err(e), None) if e.starts_with("Uszkodzony plik") => uszkodzone.push(d.nazwa),

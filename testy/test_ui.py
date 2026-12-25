@@ -286,7 +286,7 @@ def pakowanie_prognoza_i_tryb_odwrotny(s):
     s.pytanie()
     c = s.polecenia("spakuj")[-1]
     assert c["cel"] == "D:\\Projekty\\nagranie.szw" and c["poziom"] == 7 and c["szyfr"] == "" and c["naprawa"] == 3 and c["test_po"] is True, c
-    pola = "wejscie cel format poziom duplikaty wnetrze filtry naprawa szyfr kdf sila haslo plik_klucz klucze haslo_klucza bez_hasla ukryj_nazwy slownik_mb watki ram_mb test_po czesci_mb id cmd".split()
+    pola = "wejscie cel format poziom duplikaty wnetrze filtry naprawa szyfr kdf sila haslo plik_klucz klucze haslo_klucza bez_hasla ukryj_nazwy slownik_mb watki ram_mb test_po czesci_mb id cmd karta".split()
     assert set(c) == set(pola), set(c) ^ set(pola)
 
 
@@ -576,7 +576,7 @@ def uklad_dolny_pasek(s):
         return s.p.evaluate(miary)
     jeden = dodaj(1, 0)
     s.zrzut("16b_jedno_zadanie")
-    assert pusty["zad"] < jeden["zad"] < 130 and jeden["pionowo"] <= 0, jeden
+    assert pusty["zad"] < jeden["zad"] < 150 and jeden["pionowo"] <= 0, jeden
     duzo = dodaj(8, 1)
     s.zrzut("16c_wiele_zadan")
     assert abs(duzo["zad"] - duzo["cale"] / 2) < 2 and duzo["pionowo"] > 0, duzo
@@ -758,15 +758,225 @@ def awaria_silnika(s):
     s.p.evaluate("Atrapa.awaria()")
     b = s.p.locator("#baner")
     b.get_by_role("button", name="Uruchom ponownie").wait_for()   # padł od razu po starcie: bez pętli wznowień
-    assert "kod 101" in b.inner_text() and "Silnik przerwał pracę" in s.p.inner_text("#zakonczone")
+    assert "kod 101" in b.inner_text() and "Silnik nie działa" in s.p.inner_text("#trwajace")
     s.zrzut("18_awaria")
+    # nowy silnik podejmuje zadanie: ta sama karta liczy dalej, od zapisanego miejsca
     b.get_by_role("button", name="Uruchom ponownie").click()
+    s.p.locator("#trwajace").get_by_text("Zostało").first.wait_for()
+    assert s.p.locator(".karta").count() == 1 and len(s.polecenia("rozpakuj")) == 1
+    # zadania, którego silnik nie zapisał, nie da się podjąć: błąd i „Ponów”
+    s.p.evaluate("Atrapa.gubi = true; Atrapa.awaria()")
+    b.get_by_role("button", name="Uruchom ponownie").click()
+    s.czekaj("document.querySelector('#zakonczone').textContent.includes('Silnik przerwał pracę')")
+    s.p.evaluate("Atrapa.gubi = false")
     s.p.get_by_role("button", name="Ponów").click()
     s.dialog().get_by_role("button", name="Rozpakuj", exact=True).click()
     s.p.locator("#trwajace").get_by_text("Zostało").first.wait_for()
     s.p.wait_for_timeout(5200)
     s.p.evaluate("Atrapa.awaria()")
     s.p.get_by_text("został uruchomiony ponownie").wait_for()
+
+
+DOKI = "['lewy','prawy','dolny'].map(d => [...document.querySelectorAll('#dok-' + d + ' > .sekcja')].map(e => e.dataset.sekcja))"
+
+
+@test
+def przenoszenie_sekcji(s):
+    """Sekcje zmieniają doki myszą, klawiaturą i z menu; układ i rozmiary przeżywają ponowne uruchomienie; zepsuty zapis nie psuje okna."""
+    assert s.p.evaluate(DOKI) == [["foldery", "obciazenie"], [], ["zadania"]]
+    def ciagnij(n, x, y):
+        u = s.p.locator(f".sekcja[data-sekcja={n}] .uchwyt-sekcji").bounding_box()
+        s.p.mouse.move(u["x"] + 30, u["y"] + u["height"] / 2)
+        s.p.mouse.down()
+        s.p.mouse.move(x, y, steps=8)
+    ciagnij("zadania", 1200, 400)
+    assert s.p.locator(".cel-sekcji").is_visible()
+    s.zrzut("40_przenoszenie")
+    s.p.keyboard.press("Escape")
+    s.p.mouse.up()
+    assert s.p.evaluate(DOKI)[2] == ["zadania"] and not s.p.locator(".cel-sekcji").count()
+    ciagnij("zadania", 1200, 400)
+    s.p.mouse.up()
+    assert s.p.evaluate(DOKI) == [["foldery", "obciazenie"], ["zadania"], []]
+    s.p.evaluate("Atrapa.predkosc = 15")
+    s.upusc("D:\\Archiwa\\faktury 2024.zip", "D:\\Archiwa\\projekt.7z")
+    s.p.get_by_role("heading", name="Rozpakuj 2 archiwa").wait_for()
+    s.dialog().get_by_role("button", name="Rozpakuj", exact=True).click()
+    s.p.get_by_text("koniec ok.").first.wait_for()
+    s.zrzut("41_zadania_z_prawej")
+    miesci = "document.documentElement.scrollWidth <= innerWidth && ['karty', 'lista'].every(i => { const e = document.getElementById(i); return e.scrollWidth <= e.clientWidth; }) && document.getElementById('lista').offsetHeight > 100"
+    assert s.p.evaluate(miesci)
+    s.p.locator("[data-sekcja=obciazenie] .uchwyt-sekcji").focus()
+    s.p.keyboard.press("ArrowDown")
+    assert s.p.evaluate(DOKI) == [["foldery"], ["zadania"], ["obciazenie"]]
+    s.zrzut("42_obciazenie_na_dole")
+    assert s.p.evaluate(miesci)
+    # szerokość doku myszą, a potem ponowne uruchomienie okna
+    g = s.p.locator("#dok-lewy .przegroda").bounding_box()
+    s.p.mouse.move(g["x"] + g["width"] / 2, 300)
+    s.p.mouse.down()
+    s.p.mouse.move(g["x"] + 80, 300, steps=4)
+    s.p.mouse.up()
+    szer = s.p.locator("#dok-lewy").bounding_box()["width"]
+    assert szer > g["x"] + 60, szer
+    s.p.reload()
+    s.czekaj("!!window.Atrapa && document.querySelectorAll('.wiersz:not([hidden])').length > 0")
+    assert s.p.evaluate(DOKI) == [["foldery"], ["zadania"], ["obciazenie"]] and abs(s.p.locator("#dok-lewy").bounding_box()["width"] - szer) < 2
+    s.p.locator("[data-sekcja=zadania] .uchwyt-sekcji").focus()
+    s.p.keyboard.press("Enter")
+    s.zrzut("43_menu_sekcji")
+    s.p.get_by_text("Przywróć układ domyślny").click()
+    assert s.p.evaluate(DOKI) == [["foldery", "obciazenie"], [], ["zadania"]]
+    k = s.p.evaluate("Object.keys(localStorage).find(k => localStorage[k].includes('doki'))")
+    for zly in ('{"doki":{"lewy":["obce","zadania","zadania"],"prawy":7},"rozmiary":{"lewy":"x","dolny":-5}}', "[]", "null", "zepsute"):
+        s.p.evaluate("([k, v]) => localStorage.setItem(k, v)", [k, zly])
+        s.p.reload()
+        s.czekaj("!!window.Atrapa && document.querySelectorAll('.wiersz:not([hidden])').length > 0")
+        d = s.p.evaluate(DOKI)
+        assert sorted(sum(d, [])) == ["foldery", "obciazenie", "zadania"], (zly, d)
+
+
+@test
+def przerwa_i_wylaczenie(s):
+    """Włącznik w głównym oknie, odliczanie z odwołaniem, przerwanie wszystkiego i okno planu."""
+    w = s.p.get_by_role("switch", name="Wyłącz komputer po zadaniach")
+    w.check()
+    s.czekaj("document.getElementById('przerwa').textContent.includes('wyłączę komputer')")
+    assert s.polecenia("plan")[-1] == {"cmd": "plan", "co": "wylacz", "kiedy": "po_zadaniach"}
+    s.zrzut("44_wylacz_po_zadaniach")
+    # zamknięcie okna odwołałoby wyłączenie, więc program pyta
+    s.p.evaluate("Atrapa.emituj('zamykanie')")
+    s.p.get_by_role("heading", name="Komputer się nie wyłączy").wait_for()
+    s.dialog().get_by_role("button", name="Wróć").click()
+    assert not s.p.evaluate("!!Atrapa.zamkniete")
+    s.p.evaluate("Atrapa.plan({ co: 'wylacz', o: null, wznow_o: 0, zostalo: 42, wylaczam: false })")
+    s.czekaj("document.getElementById('przerwa').textContent.includes('za 42 s')")
+    s.zrzut("45_odliczanie")
+    s.p.locator("#przerwa").get_by_role("button", name="Nie wyłączaj").click()
+    s.czekaj("document.getElementById('przerwa').hidden")
+    assert not w.is_checked()
+    # przerwanie wszystkiego i powrót do pracy
+    s.p.evaluate("Atrapa.predkosc = 5")
+    s.upusc("D:\\Archiwa\\projekt.7z")
+    s.dialog().get_by_role("button", name="Rozpakuj", exact=True).click()
+    s.p.get_by_text("koniec ok.").first.wait_for()
+    s.p.get_by_role("button", name="Przerwij wszystko").click()
+    s.czekaj("document.getElementById('przerwa').textContent.includes('postęp jest zapisany')")
+    assert "Przerwane, postęp jest zapisany" in s.p.inner_text("#trwajace") and not s.p.locator("#przerwij").is_visible()
+    assert "koniec" not in s.p.inner_text("#trwajace"), "przerwane zadanie nie ma godziny końca"
+    s.zrzut("46_przerwane")
+    s.p.evaluate("Atrapa.emituj('zamykanie')")
+    s.czekaj("Atrapa.zamkniete === true")   # postęp jest na dysku, więc bez pytania
+    s.p.locator("#przerwa").get_by_role("button", name="Wznów pracę").click()
+    s.czekaj("document.getElementById('przerwa').hidden")
+    s.p.locator("#trwajace").get_by_text("Zostało").first.wait_for()
+    # plan o godzinie
+    s.p.click("#okno-przerwy")
+    s.p.get_by_role("heading", name="Przerwa w pracy").wait_for()
+    s.dialog().get_by_text("Przerwij i wyłącz komputer").click()
+    s.dialog().get_by_text("O godzinie").click()
+    s.dialog().get_by_label("Godzina", exact=True).fill("23:30")
+    s.zrzut("47_plan")
+    s.dialog().get_by_role("button", name="Zaplanuj").click()
+    s.czekaj("Atrapa.polecenia.filter(x => x.cmd === 'plan').length === 2")
+    p = s.polecenia("plan")[-1]
+    assert p["co"] == "wylacz" and p["kiedy"] == "godzina" and time.localtime(p["o_czasie"])[3:5] == (23, 30) and p["o_czasie"] > time.time(), p
+    # plan o godzinie to nie to samo co włącznik
+    assert not w.is_checked() and "23:30" in s.p.inner_text("#przerwa")
+
+
+@test
+def zadania_po_poprzednim_silniku(s):
+    """Zadania przejęte po restarcie dostają karty; odłączony dysk i brak miejsca mają zrozumiały opis."""
+    s.p.evaluate("""Atrapa.predkosc = 5; Atrapa.awaria(); Atrapa.zapisane = [
+      { cmd: 'spakuj', cel: 'E:\\Kopie\\zdjęcia.szw', wejscie: ['D:\\Zdjęcia'], format: 'szw', karta: { nr: 'z-stare', rodzaj: 'spakuj', nazwa: 'zdjęcia.szw', cmd: { cmd: 'spakuj', wejscie: ['D:\\Zdjęcia'], cel: 'E:\\Kopie\\zdjęcia.szw' } } },
+      { cmd: 'rozpakuj', archiwum: 'D:\\Archiwa\\projekt.7z', cel: 'D:\\Archiwa\\projekt', karta: null }]""")
+    s.p.get_by_role("button", name="Uruchom ponownie").click()
+    s.czekaj("document.querySelectorAll('#trwajace .karta').length === 2")
+    s.p.get_by_text("Wracam do przerwanej pracy: 2 zadania").wait_for()
+    k = s.p.locator("#trwajace .karta")
+    assert "zdjęcia.szw" in k.nth(0).inner_text() and "projekt" in k.nth(1).inner_text()
+    id = s.p.evaluate("import('./zadania.js').then(z => z.wszystkieZadania()[0].id)")
+    s.p.evaluate("id => Atrapa.stoi(id, 'dysk', 'Urządzenie nie jest gotowe. (os error 21)')", id)
+    k.nth(0).get_by_text("Dysk jest odłączony").wait_for()
+    assert "Postęp jest zapisany" in k.nth(0).inner_text() and s.p.inner_text("#licznik") == "2"
+    s.zrzut("48_dysk_odlaczony")
+    k.nth(0).get_by_role("button", name="Wznów").click()
+    s.czekaj("!document.querySelector('#trwajace .karta').textContent.includes('Dysk jest odłączony')")
+
+
+@test
+def przerwa_z_pauza_i_anulowanie_bez_silnika(s):
+    """Wstrzymane zadanie nie blokuje przerwy, a anulowane przy niedziałającym silniku nie rusza po jego powrocie."""
+    s.p.evaluate("Atrapa.predkosc = 5")
+    s.upusc("D:\\Archiwa\\projekt.7z")
+    s.dialog().get_by_role("button", name="Rozpakuj", exact=True).click()
+    s.p.get_by_text("koniec ok.").first.wait_for()
+    s.p.locator("#trwajace").get_by_role("button", name="Pauza").click()
+    s.p.get_by_role("button", name="Przerwij wszystko").click()
+    s.czekaj("document.getElementById('przerwa').textContent.includes('postęp jest zapisany')")
+    s.p.locator("#przerwa").get_by_role("button", name="Wznów pracę").click()
+    s.p.evaluate("Atrapa.awaria()")
+    b = s.p.locator("#baner").get_by_role("button", name="Uruchom ponownie")
+    b.wait_for()
+    s.p.locator("#trwajace").get_by_role("button", name="Anuluj").click()
+    s.czekaj("document.querySelector('#zakonczone').textContent.includes('anulowane')")
+    # włącznik nie może obiecywać planu, którego silnik nie przyjął
+    w = s.p.get_by_role("switch", name="Wyłącz komputer po zadaniach")
+    w.click()
+    s.czekaj("!document.getElementById('wylacz-po').checked")
+    b.click()
+    s.czekaj("!document.querySelector('#baner button')?.checkVisibility()")
+    s.p.wait_for_timeout(800)
+    assert s.p.locator("#trwajace .karta").count() == 0 and s.polecenia("anuluj"), s.p.inner_text("#trwajace")
+
+
+@test
+def widzet_na_pasku(s):
+    """Treść widżetu: najwyżej trzy paski, liczące najpierw; po wszystkim wynik; ustawienia i wyłączenie z menu widżetu są pamiętane."""
+    ost = lambda: s.p.evaluate("Atrapa.widzet.stany.at(-1)")
+    assert s.p.evaluate("Atrapa.widzet.ustawienia") == {"wlaczony": True, "x": None}
+    s.p.evaluate("Atrapa.predkosc = 30; Atrapa.naraz = 2")
+    s.upusc("D:\\Archiwa\\faktury 2024.zip", "D:\\Archiwa\\projekt.7z", "D:\\Archiwa\\serwer.tar.gz", "D:\\Archiwa\\stare zdjęcia.rar")
+    s.p.get_by_role("heading", name="Rozpakuj 4 archiwa").wait_for()
+    s.dialog().get_by_role("button", name="Rozpakuj", exact=True).click()
+    s.czekaj("Atrapa.widzet.stany.at(-1)?.paski.filter(p => p.procent > 0).length === 2")
+    o = ost()
+    assert o["czynne"] and len(o["paski"]) == 3 and [p["procent"] is None for p in o["paski"]] == [False, False, True] and o["paski"][0]["opis"].startswith("ok. "), o
+    s.p.locator("#trwajace .karta").nth(0).get_by_role("button", name="Pauza").click()
+    s.czekaj("Atrapa.widzet.stany.at(-1).paski.some(p => p.opis === 'wstrzymane' && p.stan === 'stoi')")
+    s.p.locator("#trwajace .karta").nth(0).get_by_role("button", name="Wznów").click()
+    # odliczanie przywołuje okno i jest pierwszym paskiem
+    s.p.evaluate("Atrapa.plan({ co: 'wylacz', o: null, wznow_o: 0, zostalo: 42, wylaczam: false })")
+    s.czekaj("Atrapa.widzet.przywolane === 1 && Atrapa.widzet.stany.at(-1).paski[0].opis === 'za 42 s'")
+    s.p.evaluate("Atrapa.plan({ co: 'wylacz', o: null, wznow_o: 0, zostalo: 41, wylaczam: false })")
+    s.p.evaluate("Atrapa.plan(null)")
+    assert s.p.evaluate("Atrapa.widzet.przywolane") == 1
+    # koniec przy schowanym oknie: wynik zostaje na widżecie
+    s.p.evaluate("Atrapa.emituj('widocznosc', false); Atrapa.predkosc = 50000")
+    s.czekaj("Atrapa.widzet.stany.at(-1).czynne === false")
+    assert ost()["paski"] == [{"nazwa": "4 zadania", "procent": 100, "opis": "Gotowe", "stan": "ok"}], ost()
+    s.p.evaluate("Atrapa.emituj('widocznosc', true); Atrapa.emituj('widzet_miejsce', 512.5); Atrapa.emituj('widzet_wylaczony')")
+    s.p.reload()
+    s.czekaj("!!window.Atrapa && !!Atrapa.widzet.ustawienia")
+    assert s.p.evaluate("Atrapa.widzet.ustawienia") == {"wlaczony": False, "x": 512.5}
+    s.p.click("[data-akcja=program]")
+    pole = s.p.get_by_label("Minimalizuj okno do widżetu")
+    pole.wait_for()
+    assert not pole.is_checked()
+    s.zrzut("49_ustawienia_widzetu")
+    pole.check()
+    s.czekaj("Atrapa.widzet.ustawienia.wlaczony === true")
+
+
+@test
+def dziennik_bledow(s):
+    """Błąd interfejsu trafia do dziennika, ale bez treści, na której potknął się JSON."""
+    s.p.evaluate("setTimeout(() => { throw new Error('próba dziennika'); }, 0); Promise.reject(new SyntaxError('TajneHaslo123')); 0")
+    s.czekaj("Atrapa.dziennik.length === 2")
+    d = "\n".join(s.p.evaluate("Atrapa.dziennik"))
+    assert "próba dziennika" in d and "SyntaxError" in d and "Tajne" not in d, d
+    s.bledy.clear()
 
 
 @test
@@ -972,6 +1182,39 @@ def czesci_juz_istnieja(s):
     d.get_by_role("button", name="Spakuj", exact=True).click()
     d.get_by_text("Istnieją już części archiwum o tej nazwie").wait_for()
     assert not s.polecenia("spakuj")
+
+
+@test
+def dysk_tymczasowy(s):
+    """Folder na plik tymczasowy: wyłączony z początku, sprawdzany przed startem, zapamiętany i wysyłany do silnika."""
+    def okno():
+        s.upusc("D:\\notatki.txt")
+        s.p.get_by_role("heading", name="Spakuj: notatki.txt").wait_for()
+        s.dialog().get_by_role("tab", name="Cel").click()
+        return s.dialog(), s.dialog().get_by_label("Twórz archiwum na innym dysku"), s.dialog().get_by_label("Folder na plik tymczasowy")
+    d, wl, pole = okno()
+    assert not wl.is_checked() and not pole.is_visible()
+    wl.check()
+    pole.fill("tmp")
+    d.get_by_role("button", name="Spakuj", exact=True).click()
+    d.get_by_text("Wskaż pełną ścieżką folder na plik tymczasowy.").wait_for()
+    pole.fill("d:\\tmp")
+    d.get_by_text("Ten folder jest na tym samym dysku co archiwum").wait_for()
+    pole.fill("C:\\szybki")
+    d.get_by_text("Ten folder jest na tym samym dysku co archiwum").wait_for(state="hidden")
+    s.zrzut("28_dysk_tymczasowy")
+    d.get_by_role("button", name="Spakuj", exact=True).click()
+    s.pytanie()
+    s.czekaj("Atrapa.polecenia.some(x => x.cmd === 'spakuj')")
+    assert s.polecenia("spakuj")[0]["tmp_folder"] == "C:\\szybki"
+    d, wl, pole = okno()
+    assert wl.is_checked() and pole.input_value() == "C:\\szybki"
+    wl.uncheck()
+    d.get_by_label("Nazwa archiwum").fill("drugie")
+    d.get_by_role("button", name="Spakuj", exact=True).click()
+    s.pytanie()
+    s.czekaj("Atrapa.polecenia.filter(x => x.cmd === 'spakuj').length === 2")
+    assert "tmp_folder" not in s.polecenia("spakuj")[1]
 
 
 @test

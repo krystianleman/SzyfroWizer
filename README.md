@@ -32,6 +32,18 @@ SzyfroWizer to archiwizer w stylu 7-Zipa, który oprócz pakowania porządnie sz
 
 **Czas do końca.** Na karcie widać, ile zadanie już trwa, ile zostało i o której się skończy. Program liczy wszystkie etapy, także dane naprawcze, test odczytu i podział na części, a przed pakowaniem krótko mierzy dysk docelowy. Dzięki temu uwzględnia wolny dysk USB, a pauza nie psuje rachunku.
 
+**Przerwa i wznowienie.** Pracę możesz przerwać w dowolnej chwili, od razu z wyłączeniem komputera, i wrócić do niej po ponownym uruchomieniu. Pakowanie do SZW rusza od gotowych bloków, a nie od początku. Tak samo po zaniku prądu, awarii programu, odłączeniu dysku i przy zwykłym zamykaniu Windows, które program na chwilę wstrzymuje, żeby zapisać postęp. Pakowanie do innych formatów zaczyna się wtedy od nowa.
+
+**Wyłącz, gdy skończysz.** Włącznik nad listą zadań wyłączy komputer po ostatnim zadaniu. Przerwę albo wyłączenie możesz też zaplanować na wybraną godzinę. Przed wyłączeniem jest odliczanie, które da się odwołać.
+
+**Widżet na pasku zadań.** Podczas pracy okno minimalizuje się do małego widżetu na wolnym miejscu paska zadań Windows: najwyżej trzy paski z procentami. Przeciągniesz go w inne miejsce, a kliknięcie otwiera program.
+
+**Okno po swojemu.** Sekcje Foldery, Obciążenie i Zadania przeciągniesz na lewo, na prawo albo na dół. Program zapamięta układ.
+
+**Spokój dla dysku.** Gdy pliki i archiwum są na tym samym dysku talerzowym, program czyta i zapisuje na zmianę, dużymi porcjami. W próbie na dysku USB (500 plików, 2,4 GB) skróciło to pakowanie z ok. 10 minut do ok. 70 sekund. Archiwum może też powstawać na innym dysku, który wskażesz (zakładka Cel).
+
+**Dziennik błędów.** Każdy błąd trafia do dziennika na Twoim komputerze (Ustawienia programu → Otwórz dziennik). Są w nim nazwy plików, nie ma haseł ani kluczy.
+
 **Spokój dla komputera.** Regulator pilnuje procesora i pamięci. Gdy uruchomisz coś innego, SzyfroWizer zwalnia. W oknie widać obciążenie procesora, pamięci, karty graficznej i najbardziej zajętego dysku, jako średnią z ostatnich 5 sekund. Sam program z karty graficznej nie korzysta.
 
 **Archiwum w archiwum.** Gdy w archiwum jest tylko inne archiwum, ewentualnie z jednym plikiem .txt, program od razu rozpakowuje także je. Jeśli wewnętrzne ma inne hasło albo jest uszkodzone, zostaje w folderze jako plik. Opcję wyłączysz w oknie rozpakowania, a w wierszu poleceń włącza ją `--wewnetrzne`.
@@ -67,8 +79,8 @@ Zrzuty pokazują interfejs z przykładowymi danymi.
 
 Na stronie [wydań](../../releases/latest) są dwie wersje tego samego programu:
 
-- **Instalator** `SzyfroWizer_1.05_instalator.exe`. Instaluje program dla bieżącego użytkownika, bez uprawnień administratora. W trakcie wybierasz, które archiwa mają się otwierać w SzyfroWizerze (SZW, ZIP, 7z, RAR, TAR i pokrewne) i czy dodać polecenia do menu prawego przycisku. Odinstalowanie przywraca poprzednie programy.
-- **Wersja przenośna** `SzyfroWizer_1.05.zip`. Rozpakuj cały folder w miejsce, w którym możesz zapisywać, na przykład `D:\SzyfroWizer`, i uruchom `SzyfroWizer.exe`. Skojarzenia i menu włączysz w ustawieniach programu.
+- **Instalator** `SzyfroWizer_1.06_instalator.exe`. Instaluje program dla bieżącego użytkownika, bez uprawnień administratora. W trakcie wybierasz, które archiwa mają się otwierać w SzyfroWizerze (SZW, ZIP, 7z, RAR, TAR i pokrewne) i czy dodać polecenia do menu prawego przycisku. Odinstalowanie przywraca poprzednie programy.
+- **Wersja przenośna** `SzyfroWizer_1.06.zip`. Rozpakuj cały folder w miejsce, w którym możesz zapisywać, na przykład `D:\SzyfroWizer`, i uruchom `SzyfroWizer.exe`. Skojarzenia i menu włączysz w ustawieniach programu.
 
 Jeśli dane rozszerzenie ma już wybrany program, Windows poprosi o potwierdzenie zmiany przy otwieraniu pliku albo w Ustawieniach. Żaden program nie może tego zrobić za Ciebie.
 
@@ -87,7 +99,7 @@ nTX0iWYyMRj+GNrhadB+L5FgKtO6PBmP0bq6WKvO4SY=
 Najprostsza kontrola to porównanie sumy z trzecim wierszem tego pliku (PowerShell):
 
 ```powershell
-Get-FileHash SzyfroWizer_1.05_instalator.exe -Algorithm SHA256
+Get-FileHash SzyfroWizer_1.06_instalator.exe -Algorithm SHA256
 ```
 
 Pełne sprawdzenie podpisu (Python z biblioteką `cryptography`, oba pliki w jednym folderze; dla wersji przenośnej wpisz nazwy zip i `SzyfroWizer_podpis.txt`):
@@ -96,7 +108,7 @@ Pełne sprawdzenie podpisu (Python z biblioteką `cryptography`, oba pliki w jed
 import base64, hashlib
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
-plik, podpis_pliku = "SzyfroWizer_1.05_instalator.exe", "SzyfroWizer_instalator_podpis.txt"
+plik, podpis_pliku = "SzyfroWizer_1.06_instalator.exe", "SzyfroWizer_instalator_podpis.txt"
 klucz = "nTX0iWYyMRj+GNrhadB+L5FgKtO6PBmP0bq6WKvO4SY="
 wersja, _, suma, podpis = open(podpis_pliku, encoding="utf-8").read().split()
 sha = hashlib.sha256(open(plik, "rb").read()).hexdigest()
@@ -156,7 +168,7 @@ cd okno\src-tauri
 cargo build --release
 ```
 
-Skopiuj `szw.exe` obok `SzyfroWizer.exe` i `WebView2Loader.dll`. Instalator składa Inno Setup 6: `ISCC /DWersja=1.05 /DProgram=FOLDER_PROGRAMU instalator\instalator.iss`. Testy silnika: `cargo test --release`. Porównania z 7-Zipem szukają go w `C:\Program Files\7-Zip`; inne miejsce poda zmienna `SZW_7ZIP`, a gdy programu nie ma, testy je pomijają.
+Skopiuj `szw.exe` obok `SzyfroWizer.exe` i `WebView2Loader.dll`. Instalator składa Inno Setup 6: `ISCC /DWersja=1.06 /DProgram=FOLDER_PROGRAMU instalator\instalator.iss`. Testy silnika: `cargo test --release`. Porównania z 7-Zipem szukają go w `C:\Program Files\7-Zip`; inne miejsce poda zmienna `SZW_7ZIP`, a gdy programu nie ma, testy je pomijają.
 
 | Folder | Co zawiera |
 |---|---|
@@ -166,6 +178,7 @@ Skopiuj `szw.exe` obok `SzyfroWizer.exe` i `WebView2Loader.dll`. Instalator skł
 | `obce` | ZIP, 7z, TAR, RAR i pozostałe formaty |
 | `regulator` | podział procesora i pamięci |
 | `harmonogram` | zadania w Harmonogramie Windows |
+| `dziennik` | dziennik błędów bez haseł |
 | `skojarzenia` | wpisy w Eksploratorze |
 | `cli` | `szw.exe`: wiersz poleceń i silnik okna |
 | `okno` | okno programu (Tauri 2, HTML, CSS, JavaScript) |
@@ -181,4 +194,4 @@ Program powstał z pomocą Claude (Anthropic).
 
 ---
 
-**In English:** SzyfroWizer is a Windows archiver with a Polish interface: strong compression, authenticated encryption, repairable archives and scheduled backups. It creates SZW, ZIP, 7z and TAR archives and extracts RAR as well. The current version is 1.05.
+**In English:** SzyfroWizer is a Windows archiver with a Polish interface: strong compression, authenticated encryption, repairable archives and scheduled backups. It creates SZW, ZIP, 7z and TAR archives and extracts RAR as well. The current version is 1.06.

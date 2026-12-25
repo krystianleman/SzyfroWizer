@@ -56,6 +56,8 @@ const POLECENIA = {
   przeciagnij: async ({ sciezki }) => { Atrapa.przeciagniete.push(sciezki); return true; },
   pobierz_akcje: async () => Atrapa.akcje.splice(0),
   sciezka_programu: async () => "D:\\Programy\\SzyfroWizer.exe",
+  dziennik_wpis: async ({ tekst }) => { Atrapa.dziennik.push(tekst); }, dziennik_otworz: async () => { Atrapa.otwarte.push("dziennik"); },
+  widzet_ustaw: async (u) => { Atrapa.widzet.ustawienia = u; }, widzet_stan: async (s) => { Atrapa.widzet.stany.push(s); }, przywolaj_okno: async () => { Atrapa.widzet.przywolane++; },
   pokaz_okno: async () => {}, ile_zadan: async ({ ile }) => { Atrapa.ile = ile; }, zamknij: async () => { Atrapa.zamkniete = true; },
 };
 export async function wywolaj(n, a = {}) {
@@ -65,7 +67,7 @@ export async function wywolaj(n, a = {}) {
 
 // ---------- silnik ----------
 let kanal = null, zyje = false, zegar = 0, tik = 0;
-let zad = [];
+let zad = [], przerwa = false, plan = null;
 const grupy = {}; // grupa -> ile naraz
 const plany = [];
 const kluczTu = { jest: false, odcisk: null, kopia: false, ile: 0, inne: [], niepewny: false };
@@ -77,8 +79,8 @@ const blad = (id, t, r = {}) => wyslij({ typ: "koniec", id, ok: false, blad: t, 
 function startSilnika() {
   if (zyje) return;
   zyje = true;
-  zad = [];
-  setTimeout(() => wyslij({ typ: "gotowy", wersja: "1.05 (atrapa)" }), 10);
+  (zad = []), (przerwa = false), (plan = null);
+  setTimeout(() => wyslij({ typ: "gotowy", wersja: "1.06 (atrapa)" }), 10);
   clearInterval(zegar);
   zegar = setInterval(krok, 250);
 }
@@ -92,7 +94,17 @@ function odbierz(m) {
   const z = zad.find((x) => x.id === m.id);
   switch (m.cmd) {
     case "pauza": if (z) z.pauza = true; return;
-    case "wznow": if (z) z.pauza = false; return;
+    case "wznow": if (z) { z.pauza = false; if (z.stoi) { z.stoi = null; wyslij({ typ: "podjete", id: z.id }); } } return;
+    case "przejmij": {
+      const l = Atrapa.zapisane.splice(0);
+      l.forEach((t, i) => Object.assign(t, { id: `w${tik}-${i}`, od_miejsca: true }));
+      wyslij({ typ: "przejete", zadania: l });
+      return void l.forEach((t) => zad.push({ zrobione: 300 * MB, wszystko: 700 * MB, od: Date.now(), ...t }));
+    }
+    case "przerwij_wszystko": przerwa = true; wyslij({ typ: "przerwa", trwa: true, powod: "reczna", wznow_o: 0 }); return void setTimeout(() => { zad.forEach((x) => wyslij({ typ: "zawieszone", id: x.id, od_miejsca: !x.format || x.format === "szw" })); wyslij({ typ: "zapisane" }); }, 300);
+    case "wznow_wszystko": przerwa = false; return wyslij({ typ: "przerwa", trwa: false });
+    case "plan": plan = { co: m.co, o: m.kiedy === "po_zadaniach" ? null : m.o_czasie || Math.floor(Date.now() / 1000), wznow_o: m.wznow_o || 0, zostalo: m.kiedy === "teraz" ? 10 : null, wylaczam: false }; return wyslij({ typ: "plan", plan });
+    case "plan_anuluj": plan = null; return wyslij({ typ: "plan", plan });
     case "anuluj": zad = zad.filter((x) => x !== z); if (z) blad(m.id, "Anulowano", { anulowane: true }); return;
     case "kolejnosc": zad.sort((a, b) => m.ids.indexOf(a.id) - m.ids.indexOf(b.id)); return;
     case "lista": return zamkniete(m) ? zleHaslo(m) : setTimeout(() => koniec(m.id, { format: m.archiwum.split(".").pop(), wpisy: spis(m.archiwum), info: {} }), 150);
@@ -147,8 +159,8 @@ function prognoza(m) {
 function krok() {
   if (!zyje) return;
   tik++;
-  let moze = zad.filter((z) => !z.pauza && (!z.grupa || zad.filter((x) => x.grupa === z.grupa).indexOf(z) < grupy[z.grupa]));
-  const czekajace = zad.filter((z) => !z.pauza && !moze.includes(z)).concat(moze.slice(3));
+  let moze = zad.filter((z) => !z.pauza && !z.stoi && !przerwa && (!z.grupa || zad.filter((x) => x.grupa === z.grupa).indexOf(z) < grupy[z.grupa]));
+  const czekajace = zad.filter((z) => !z.pauza && !z.stoi && !przerwa && !moze.includes(z)).concat(moze.slice(3));
   moze = moze.slice(0, 3);
   for (const z of czekajace) if (tik % 4 === 0 || !z.powiedziane) { z.powiedziane = true; wyslij({ typ: "czeka", id: z.id, powod: grupy[z.grupa] === 1 ? "czeka na poprzednie archiwum" : "czeka na wolną pamięć" }); }
   for (const z of moze) {
@@ -197,10 +209,13 @@ function zakoncz(z) {
 export const Atrapa = (window.Atrapa = {
   wewnetrzne: [], uwagaWnetrza: null, pytaniaODyski: 0, mierniki: {}, // pola nadpisujące wysyłane pomiary
   dyski: [{ sciezka: "C:\\", nazwa: "System", rodzaj: "staly", wolne: 81 * GB, calosc: 476 * GB }, { sciezka: "D:\\", nazwa: "Dane", rodzaj: "staly", wolne: 640 * GB, calosc: 1863 * GB }, { sciezka: "E:\\", nazwa: "", rodzaj: "wymienny", wolne: 20 * GB, calosc: 58 * GB }],
+  widzet: { ustawienia: null, stany: [], przywolane: 0 },
+  zapisane: [], dziennik: [], // zadania po poprzednim silniku, wpisy dziennika błędów
+  stoi: (id, powod, blad) => { zad.find((z) => z.id === id).stoi = true; wyslij({ typ: "przerwane", id, powod, blad, od_miejsca: true }); }, plan: (p) => wyslij({ typ: "plan", plan: (plan = p) }),
   plany, polecenia: [], otwarte: [], wybory: [], przeciagniete: [], akcje: [], ile: 0, predkosc: 90, naraz: 3, bieg: undefined, plik: "", uszkodzone: "do_naprawy",
   upusc: (paths) => { upuszczenie({ type: "enter", paths, position: { x: 1, y: 1 } }); setTimeout(() => upuszczenie({ type: "drop", paths, position: { x: 1, y: 1 } }), 30); },
   nad: (paths) => upuszczenie({ type: "enter", paths }), poza: () => upuszczenie({ type: "leave" }),
-  awaria: (kod = 101, szczegoly = "thread 'main' panicked") => { const k = kanal; zyje = false; k.onmessage({ typ: "silnik_koniec", kod, szczegoly }); },
+  awaria: (kod = 101, szczegoly = "thread 'main' panicked") => { const k = kanal; Atrapa.zapisane = Atrapa.gubi ? [] : zad.map(({ cmd, archiwum, cel, wejscie, format, karta, zrobione, wszystko }) => ({ cmd, archiwum, cel, wejscie, format, karta, zrobione, wszystko })); zyje = false; k.onmessage({ typ: "silnik_koniec", kod, szczegoly }); },
   niepewnyKlucz: () => Object.assign(kluczTu, { jest: true, odcisk: "51C0-22AB-9E17-004D", ile: 1, kopia: true, niepewny: true }),
   akcja: (akcja, pliki) => { Atrapa.akcje.push({ akcja, pliki }); emituj("akcja"); },
   wybierz: (w) => (doWybrania = w), emituj,

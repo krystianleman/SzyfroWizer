@@ -2,11 +2,11 @@
 //! tymczasową i zamiana dopiero po zgodności skrótu.
 use crate::format::*;
 use crate::{blad, io, silniki, wnetrze, Praca, Wynik, ANULOWANO};
-use obce::Kolizja;
+use obce::{Kolizja, Wznowienie};
 use std::collections::HashSet;
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::SeqCst};
 use std::sync::Mutex;
 use szyfry::{Dostep, Klucze};
 
@@ -36,18 +36,18 @@ struct Stan {
 }
 
 pub fn rozpakuj(p: &Path, cel: &Path, wybrane: Option<&[String]>, d: &Dostep, kolizja: Kolizja, pr: &Praca) -> Wynik<Podsumowanie> {
-    rozpakuj_gdzie(p, |_| Ok((cel.to_path_buf(), kolizja)), wybrane, d, "Rozpakowanie", pr)
+    rozpakuj_gdzie(p, |_| Ok((cel.to_path_buf(), kolizja)), wybrane, d, "Rozpakowanie", None, pr)
 }
 
 /// Jak `rozpakuj`, ale o folderze docelowym rozstrzyga `gdzie`, gdy spis plików jest już znany.
-pub fn rozpakuj_gdzie(p: &Path, gdzie: impl FnOnce(&Indeks) -> Wynik<(PathBuf, Kolizja)>, wybrane: Option<&[String]>, d: &Dostep, etap: &str, pr: &Praca) -> Wynik<Podsumowanie> {
+pub fn rozpakuj_gdzie(p: &Path, gdzie: impl FnOnce(&Indeks) -> Wynik<(PathBuf, Kolizja)>, wybrane: Option<&[String]>, d: &Dostep, etap: &str, wznowienie: Option<&Wznowienie>, pr: &Praca) -> Wynik<Podsumowanie> {
     let t = std::time::Instant::now();
     pr.postep.etap("Otwieranie", 0);
     let a = Archiwum::otworz(p)?;
     let kl = a.klucze(d)?;
     let (i, _) = a.indeks(kl.as_ref())?;
     let (cel, kolizja) = gdzie(&i)?;
-    let mut w = przebieg(&a, &i, kl.as_ref(), Some(&cel), wybrane, kolizja, etap, pr)?;
+    let mut w = przebieg(&a, &i, kl.as_ref(), Some(&cel), wybrane, kolizja, etap, wznowienie, pr)?;
     w.folder = cel.display().to_string();
     w.sekundy = t.elapsed().as_secs_f64();
     Ok(w)
@@ -80,6 +80,43 @@ fn czas(c: (i64, u32)) -> Option<std::time::SystemTime> {
     let d = std::time::Duration::from_secs(c.0.unsigned_abs());
     let t = if c.0 >= 0 { std::time::UNIX_EPOCH.checked_add(d)? } else { std::time::UNIX_EPOCH.checked_sub(d)? };
     t.checked_add(std::time::Duration::from_nanos(c.1 as u64))
+}
+
+/// Nazwa tymczasowa z numerem procesu: po zabiciu programu wznowione zadanie wie, co po nim posprzątać.
+fn tymczasowy(cel: &Path) -> PathBuf {
+    // `obce` nadaje takie same nazwy od zera
+    static NR: AtomicU64 = AtomicU64::new(1 << 40);
+    cel.with_file_name(format!(".szw_{:x}_{:x}.tmp", std::process::id(), NR.fetch_add(1, SeqCst)))
+}
+/// Plik rozpakowany przed przerwaniem: pod swoją nazwą albo „nazwa (2)”, o zgodnym skrócie. Sam rozmiar nie wystarcza,
+/// bo po zaniku prądu dysk potrafi zostawić plik wypełniony zerami.
+fn wczesniejszy(s: &Path, p: &Plik, kolizja: Kolizja, uzyte: &HashSet<String>, pr: &Praca) -> Wynik<Option<PathBuf>> {
+    let r = s.file_stem().unwrap_or_default().to_string_lossy();
+    let e = s.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    let ile = if kolizja == Kolizja::ZmienNazwe { usize::MAX } else { 1 };
+    let nazwy = std::iter::once(s.to_path_buf()).chain((2u64..).map(|i| s.with_file_name(format!("{r} ({i}){e}"))));
+    for k in nazwy.take(ile).take_while(|k| zajete(k)) {
+        if uzyte.contains(&niski(&k)) || !std::fs::symlink_metadata(&k).is_ok_and(|m| m.is_file() && m.len() == p.rozm) {
+            continue;
+        }
+        let Ok(f) = File::open(&k) else { continue };
+        let (mut h, mut b, mut poz) = (blake3::Hasher::new(), vec![0; 4 << 20], 0);
+        loop {
+            pr.dalej()?;
+            match pr.postep.mierz(&pr.postep.czas_dysku, || czytaj_od(&f, &mut b, poz)) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    h.update(&b[..n]);
+                    poz += n as u64;
+                    pr.postep.dodaj(n as u64);
+                }
+            }
+        }
+        if h.finalize().to_hex().as_str() == p.skrot {
+            return Ok(Some(k));
+        }
+    }
+    Ok(None)
 }
 
 fn niski(s: &Path) -> String {
@@ -122,7 +159,7 @@ fn wybrany(n: &str, w: &HashSet<&str>) -> bool {
 
 /// `cel` = None: tylko test odczytu.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn przebieg(a: &Archiwum, idx: &Indeks, kl: Option<&Klucze>, cel: Option<&Path>, wybrane: Option<&[String]>, kolizja: Kolizja, etap: &str, pr: &Praca) -> Wynik<Podsumowanie> {
+pub(crate) fn przebieg(a: &Archiwum, idx: &Indeks, kl: Option<&Klucze>, cel: Option<&Path>, wybrane: Option<&[String]>, kolizja: Kolizja, etap: &str, wznowienie: Option<&Wznowienie>, pr: &Praca) -> Wynik<Podsumowanie> {
     let mut pod = Podsumowanie::default();
     let zbior: Option<HashSet<&str>> = wybrane.map(|w| w.iter().map(|s| s.trim_end_matches('/')).collect());
     let mut uzyte: HashSet<String> = HashSet::new();
@@ -131,10 +168,15 @@ pub(crate) fn przebieg(a: &Archiwum, idx: &Indeks, kl: Option<&Klucze>, cel: Opt
     let mut w_bloku: Vec<Vec<(usize, u64, u64, u64)>> = vec![vec![]; idx.bloki.len()];
     let mut foldery = vec![];
     let mut puste = vec![];
+    let mut posprzatane = HashSet::new();
     if let Some(c) = cel {
         std::fs::create_dir_all(c).map_err(|e| io("nie mogę utworzyć folderu", c, e))?;
+        if let Some(w) = wznowienie {
+            pr.postep.etap("Szukanie gotowych plików", idx.pliki.iter().map(|p| p.rozm).sum());
+            w.sprzatnij(c);
+        }
         let trzeba: u64 = idx.pliki.iter().filter(|p| zbior.as_ref().is_none_or(|z| wybrany(&p.nazwa, z))).map(|p| p.rozm).sum();
-        if let Some(w) = wolne_miejsce(c).filter(|w| *w < trzeba) {
+        if let Some(w) = wolne_miejsce(c).filter(|w| *w < trzeba && wznowienie.is_none()) {
             return blad(format!("za mało miejsca: potrzeba {} MB, wolne {} MB", trzeba >> 20, w >> 20));
         }
     }
@@ -155,6 +197,19 @@ pub(crate) fn przebieg(a: &Archiwum, idx: &Indeks, kl: Option<&Klucze>, cel: Opt
                 foldery.push((s, nr));
                 stany.push(Mutex::new(st));
                 continue;
+            }
+            if let Some(w) = wznowienie {
+                if let Some(f) = s.parent().filter(|f| posprzatane.insert(f.to_path_buf())) {
+                    w.sprzatnij(f);
+                }
+                if let Some(k) = wczesniejszy(&s, p, kolizja, &uzyte, pr)? {
+                    atrybuty(&k, p.atrybuty);
+                    uzyte.insert(niski(&k));
+                    pod.plikow += 1;
+                    pod.bajtow += p.rozm;
+                    stany.push(Mutex::new(st));
+                    continue;
+                }
             }
             let powtorka = uzyte.contains(&niski(&s));
             st.zastap = matches!(kolizja, Kolizja::Nadpisz) && !powtorka && !std::fs::canonicalize(&s).is_ok_and(|s| wlasne.contains(&s));
@@ -191,6 +246,12 @@ pub(crate) fn przebieg(a: &Archiwum, idx: &Indeks, kl: Option<&Klucze>, cel: Opt
         stany.push(Mutex::new(st));
     }
 
+    if let (Some(c), Some(_)) = (cel, wznowienie) {
+        let trzeba: u64 = stany.iter().zip(&idx.pliki).filter(|x| x.0.lock().is_ok_and(|s| s.cel.is_some())).map(|x| x.1.rozm).sum();
+        if let Some(w) = wolne_miejsce(c).filter(|w| *w < trzeba) {
+            return blad(format!("za mało miejsca: potrzeba {} MB, wolne {} MB", trzeba >> 20, w >> 20));
+        }
+    }
     let mut kolejka: Vec<usize> = (0..idx.bloki.len()).filter(|i| !w_bloku[*i].is_empty()).collect();
     kolejka.sort_by_key(|i| idx.bloki[*i].poz);
     pr.postep.etap(etap, kolejka.iter().map(|i| idx.bloki[*i].rozm).sum());
@@ -244,7 +305,7 @@ pub(crate) fn przebieg(a: &Archiwum, idx: &Indeks, kl: Option<&Klucze>, cel: Opt
                 return blad(format!("{}: skrót pliku się nie zgadza", p.nazwa));
             }
             if let Some(c) = &st.cel {
-                let tmp = crate::pakuj::tymczasowy(c);
+                let tmp = tymczasowy(c);
                 let f = File::create_new(&tmp).map_err(|e| io("nie mogę utworzyć", &tmp, e))?;
                 st.tmp = Some((tmp.clone(), f));
                 pr.postep.mierz(&pr.postep.czas_dysku, || pisz_od(&st.tmp.as_ref().unwrap().1, d, 0)).map_err(|e| io("błąd zapisu", c, e))?;
@@ -274,22 +335,27 @@ pub(crate) fn przebieg(a: &Archiwum, idx: &Indeks, kl: Option<&Klucze>, cel: Opt
             match umiesc(nr, &tmp, c, st.zastap) {
                 Ok(Some(c)) => atrybuty(&c, p.atrybuty),
                 w => {
-                    let _ = std::fs::remove_file(&tmp);
+                    obce::skasuj(&tmp);
                     w.map_err(|e| io("nie mogę zapisać", c, e))?;
                 }
             }
         }
         Ok(())
     };
+    let miejsca: Vec<PathBuf> = cel.map(Path::to_path_buf).into_iter().chain([a.zr.sciezka.clone()]).collect();
     let popsuty = |nr: usize, st: &mut Stan, e: String| {
         if !st.zly {
             st.zly = true;
             st.bufor = vec![];
             if let Some((t, f)) = st.tmp.take() {
                 drop(f);
-                let _ = std::fs::remove_file(t);
+                obce::skasuj(&t);
             }
-            if e != ANULOWANO {
+            let e = crate::dysk::oznacz(e, &miejsca);
+            if obce::przerywa(&e) || e == ANULOWANO {
+                // bez dysku albo miejsca następne pliki skończą się tak samo; plik urwany przerwą nie może uchodzić za gotowy
+                przerwij.lock().unwrap().get_or_insert(e);
+            } else {
                 let n = &idx.pliki[nr].nazwa;
                 bledy.lock().unwrap().push(if e.starts_with(n.as_str()) { e } else { format!("{n}: {e}") });
             }
@@ -349,15 +415,15 @@ pub(crate) fn przebieg(a: &Archiwum, idx: &Indeks, kl: Option<&Klucze>, cel: Opt
                         }
                         return Ok(());
                     }
-                    if let Some(cel) = &st.cel {
+                    if let Some(cel) = st.cel.clone() {
                         if st.tmp.is_none() {
-                            let t = crate::pakuj::tymczasowy(cel);
+                            let t = tymczasowy(&cel);
                             let f = File::options().read(true).write(true).create_new(true).open(&t).map_err(|e| io("nie mogę utworzyć", &t, e))?;
                             f.set_len(p.rozm).map_err(|e| io("za mało miejsca na", &t, e))?;
                             st.tmp = Some((t, f));
                         }
                         let f = &st.tmp.as_ref().unwrap().1;
-                        pr.postep.mierz(&pr.postep.czas_dysku, || pisz_od(f, c, w_pliku)).map_err(|e| e.to_string())?;
+                        pr.postep.mierz(&pr.postep.czas_dysku, || pisz_od(f, c, w_pliku)).map_err(|e| io("błąd zapisu", &cel, e))?;
                     }
                     if ostatni { skoncz(nr, &mut st, None) } else { Ok(()) }
                 })(),
@@ -420,7 +486,8 @@ pub(crate) fn przebieg(a: &Archiwum, idx: &Indeks, kl: Option<&Klucze>, cel: Opt
             s.spawn(move || r(i));
         }
     });
-    if let Some(e) = przerwij.into_inner().unwrap() {
+    let powod = przerwij.lock().unwrap().take();
+    if let Some(e) = powod {
         for (nr, s) in stany.iter().enumerate() {
             let mut st = s.lock().unwrap_or_else(|e| e.into_inner());
             popsuty(nr, &mut st, ANULOWANO.into());
@@ -469,7 +536,7 @@ pub fn sprawdz(p: &Path, d: &Dostep, pr: &Praca) -> Wynik<serde_json::Value> {
                 if zapasowy {
                     szcz.push("uszkodzony spis plików, użyto kopii".into());
                 }
-                let w = przebieg(&a, &i, kl.as_ref(), None, None, Kolizja::Pomin, "Test", pr)?;
+                let w = przebieg(&a, &i, kl.as_ref(), None, None, Kolizja::Pomin, "Test", None, pr)?;
                 pelny = true;
                 zle = zapasowy || !w.bledy.is_empty();
                 szcz.extend(w.bledy);

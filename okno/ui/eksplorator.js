@@ -505,9 +505,9 @@ lista.addEventListener("dblclick", (e) => { const i = nrWiersza(e); if (i >= 0 &
 
 let menu = null;
 function zamknijMenu() { menu?.remove(); menu = null; }
-function pokazMenu(x, y) {
+/** Menu z podanych pozycji; po Esc fokus wraca do `powrot`. */
+export function pokazMenu(x, y, poz = menuKontekstowe(), powrot = lista) {
   zamknijMenu();
-  const poz = menuKontekstowe();
   if (!poz.length) return;
   menu = el("div", { class: "menu", role: "menu" }, poz.map(([ik, tekst, f]) => el("button", { type: "button", role: "menuitem", onclick: () => { zamknijMenu(); f(); } }, ikona(ik), tekst)));
   document.body.append(menu);
@@ -519,7 +519,7 @@ function pokazMenu(x, y) {
     const b = [...menu.children], i = b.indexOf(document.activeElement);
     if (e.key === "ArrowDown") b[(i + 1) % b.length].focus();
     else if (e.key === "ArrowUp") b[(i - 1 + b.length) % b.length].focus();
-    else if (e.key === "Escape" || e.key === "Tab") { zamknijMenu(); lista.focus(); e.preventDefault(); }
+    else if (e.key === "Escape" || e.key === "Tab") { zamknijMenu(); powrot.focus(); e.preventDefault(); }
   });
 }
 lista.addEventListener("contextmenu", (e) => { e.preventDefault(); if (nrWiersza(e) >= 0) pokazMenu(e.clientX, e.clientY); });

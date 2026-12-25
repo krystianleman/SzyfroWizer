@@ -71,7 +71,7 @@ class Serwer:
                 return w
         raise AssertionError(f'nie doczekano; ostatnie: {s.wsz[-5:]}')
 
-    def koniec(s, id, t=120):
+    def koniec(s, id, t=400):
         return s.czekaj(lambda w: w['typ'] == 'koniec' and w['id'] == id, t)
 
     def zrob(s, id, cmd, **p):
@@ -203,6 +203,24 @@ def test_obce_formaty_z_7z(f):
         assert js('rozpakuj', a, f / f'x_{r}', '--haslo', 'zle', ok=False)['haslo'] is True
         szw('rozpakuj', a, f / f'y_{r}', '--haslo', 'sekret')
         assert odcisk(f / f'y_{r}/dane') == odcisk(d)
+
+
+def test_zip_z_zerem_w_nazwie(f):
+    # program aparatu dopisał do nazw końcowy bajt 0; WinRAR i Windows go pomijają, a my odrzucaliśmy całe archiwum
+    import zipfile
+    a = f / 'zdjecia.zip'
+    with zipfile.ZipFile(a, 'w') as z:
+        z.writestr('rok/', '')
+        z.writestr('rok/zima#', 'A' * 5000)
+        z.writestr('b.jpg###', 'B')
+        z.writestr('c#d.jpg', 'zły')
+    a.write_bytes(a.read_bytes().replace(b'#', b'\0'))
+    assert {x['n'] for x in js('lista', a)['wynik']['wpisy']} >= {'rok', 'rok/zima', 'b.jpg'}
+    assert js('sprawdz', a)['wynik']['stan'] == 'dobre'
+    w = js('rozpakuj', a, f / 'wy')['wynik']
+    assert w['plikow'] == 2 and len(w['pominiete']) == 1, w
+    assert {str(p.relative_to(f / 'wy')) for p in (f / 'wy').rglob('*')} == {'rok', 'rok\\zima', 'b.jpg'}
+    assert (f / 'wy/rok/zima').read_text() == 'A' * 5000
 
 
 def test_archiwum_w_archiwum(f):

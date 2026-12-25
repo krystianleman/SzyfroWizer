@@ -7,6 +7,7 @@ pub mod prognoza;
 pub mod rozpakuj;
 pub mod silniki;
 pub mod wnetrze;
+pub mod wznow;
 
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::Mutex;
@@ -34,6 +35,8 @@ pub struct Plan {
     pub na_zapas: u64,
     /// zmierzona szybkość dysku docelowego
     pub dysk: Option<dysk::Szybkosc>,
+    /// dysk pliku tymczasowego, gdy archiwum powstaje na innym niż docelowy
+    pub dysk_tmp: Option<dysk::Szybkosc>,
 }
 
 /// Stan zadania czytany z zewnątrz (CLI, okno).
@@ -61,6 +64,14 @@ impl Postep {
         self.wszystko.store(wszystko, Relaxed);
         self.liczylo.store(0, Relaxed);
         self.opis.lock().unwrap_or_else(|e| e.into_inner()).0 = nazwa.into();
+    }
+    /// Etap, którego część zrobiono przed przerwaniem.
+    pub fn etap_od(&self, nazwa: &str, wszystko: u64, zrobione: u64) {
+        let mut o = self.opis.lock().unwrap_or_else(|e| e.into_inner());
+        self.zrobione.store(zrobione, Relaxed);
+        self.wszystko.store(wszystko, Relaxed);
+        self.liczylo.store(0, Relaxed);
+        o.0 = nazwa.into();
     }
     pub fn plik(&self, nazwa: &str) {
         self.opis.lock().unwrap_or_else(|e| e.into_inner()).1 = nazwa.into();

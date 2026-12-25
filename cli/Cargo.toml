@@ -10,6 +10,12 @@ regulator = { path = "../regulator" }
 obce = { path = "../obce" }
 skojarzenia = { path = "../skojarzenia" }
 harmonogram = { path = "../harmonogram" }
+dziennik = { path = "../dziennik" }
 blake3 = "1.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+zeroize = "1.9"
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_Debug",
+  "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_System_Shutdown", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging",
+] }

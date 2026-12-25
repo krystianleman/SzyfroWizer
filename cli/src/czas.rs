@@ -1,5 +1,6 @@
 //! Czas do końca zadania: suma wszystkich pozostałych etapów ze zmierzonego tempa.
 //! Czysty rachunek na próbkach z podanym czasem, więc wolny dysk i pauzę sprawdza test bez czekania.
+use rdzen::pakuj::KOPIOWANIE;
 use rdzen::Plan;
 
 /// Stan zadania w jednej chwili.
@@ -115,9 +116,9 @@ impl Czas {
         self.zostalo
     }
 
-    /// Szybkość dysku docelowego: pomiar poprawiony tym, co widać w trakcie.
+    /// Szybkość dysku, na którym powstaje archiwum: pomiar poprawiony tym, co widać w trakcie.
     fn dysk(&self, p: &Probka, plan: Option<Plan>) -> Option<(f64, f64)> {
-        let d = plan?.dysk?;
+        let d = plan?.dysk_tmp.or(plan?.dysk)?;
         let (mut zapis, odczyt) = (d.zapis, d.odczyt);
         // część zapisu może jeszcze czekać w pamięci Windows, reszta naprawdę trafiła na dysk
         let na_dysku = p.wynik as f64 - p.ram_calosc as f64 * 0.1;
@@ -159,6 +160,9 @@ impl Czas {
         if let Some((zapis, _)) = self.dysk(p, plan).filter(|_| pakowanie || p.etap == "Dane naprawcze") {
             s = s.max(self.archiwum / zapis - self.od_zapisu);
         }
+        if let Some(d) = plan.and_then(|x| x.dysk).filter(|_| p.etap == KOPIOWANIE) {
+            s = s.max((wsz - self.od) / d.zapis - self.etap);
+        }
         Some(s)
     }
 
@@ -175,16 +179,22 @@ impl Czas {
         let ile = match etap {
             "Kompresja" | "Zapis" => 0,
             "Dane naprawcze" => 1,
-            "Test" => 2,
+            KOPIOWANIE => 2,
+            "Test" => 3,
             _ => return vec![],
         };
         let (zapis, odczyt) = self.dysk(p, plan).unwrap_or((Z_PAMIECI, Z_PAMIECI));
         let czytanie = a / if self.w_pamieci(p, a) { Z_PAMIECI } else { odczyt.min(Z_PAMIECI) };
         let zapas = a * pl.naprawa as f64 / 100.0;
+        let dzielone = pl.czesci > 0 && a + zapas > pl.czesci as f64;
+        // gotowe archiwum przechodzi na dysk docelowy i tam jest sprawdzane
+        let cel = pl.dysk.filter(|_| pl.dysk_tmp.is_some() && !dzielone);
+        let test = cel.map_or(czytanie, |d| czytanie.max(if self.w_pamieci(p, a) { 0.0 } else { a / d.odczyt }));
         let etapy = [
             (pl.naprawa > 0).then(|| ("Dane naprawcze", czytanie + a / NAPRAWCZE + zapas / zapis)),
-            pl.test_po.then(|| ("Test", czytanie.max(self.procesor * pl.udzial_testu))),
-            (pl.czesci > 0 && a + zapas > pl.czesci as f64).then(|| ("Podział na części", czytanie + (a + zapas) / zapis)),
+            cel.map(|d| (KOPIOWANIE, (a + zapas) / d.zapis)),
+            pl.test_po.then(|| ("Test", test.max(self.procesor * pl.udzial_testu))),
+            dzielone.then(|| ("Podział na części", czytanie + (a + zapas) / if pl.dysk_tmp.is_some() { pl.dysk.map_or(zapis, |d| d.zapis) } else { zapis })),
         ];
         etapy.into_iter().skip(ile).flatten().collect()
     }
@@ -278,7 +288,7 @@ mod testy {
         (wy, czynne)
     }
     fn plan(k: &Komputer, naprawa: u8, udzial_testu: f64) -> Plan {
-        Plan { naprawa, test_po: true, czesci: 0, udzial_testu, dysk: Some(Szybkosc { zapis: k.zapis, odczyt: k.odczyt }), na_zapas: 0 }
+        Plan { naprawa, test_po: true, czesci: 0, udzial_testu, dysk: Some(Szybkosc { zapis: k.zapis, odczyt: k.odczyt }), dysk_tmp: None, na_zapas: 0 }
     }
     /// Największy błąd pokazanego czasu względem prawdziwego, od `od` sekund do ostatniej dziesiątej części.
     fn blad(w: &[Chwila], koniec: f64, od: f64) -> f64 {
@@ -352,6 +362,28 @@ mod testy {
         assert!(b < 0.10, "podział: błąd {:.0}%", b * 100.0);
         let (w, _) = przebieg(&k, 40.0 * GB, Plan { dysk: None, ..p });
         assert!(w.iter().filter(|c| c.czynne > 5.0).all(|c| c.pokazane.is_some_and(f64::is_finite)));
+    }
+
+    /// Plik tymczasowy na szybkim dysku: czas kopii i testu na wolnym dysku docelowym jest wliczony od początku.
+    #[test]
+    fn dysk_tymczasowy() {
+        let (a, cel) = (40.0 * GB, Szybkosc { zapis: 80.0 * MB, odczyt: 100.0 * MB });
+        let plan = Plan { test_po: true, udzial_testu: 0.1, dysk: Some(cel), dysk_tmp: Some(Szybkosc { zapis: 1e9, odczyt: 2e9 }), ..Default::default() };
+        let etapy = [("Kompresja", a / (100.0 * MB)), (KOPIOWANIE, a / cel.zapis), ("Test", a / cel.odczyt)];
+        let koniec: f64 = etapy.iter().map(|e| e.1).sum();
+        let (mut c, mut t) = (Czas::default(), 0.0);
+        for (etap, ile) in etapy {
+            let mut e = 0.0;
+            while e < ile {
+                let zr = (e / ile * a) as u64;
+                let w = if etap == "Kompresja" { zr } else { 0 };
+                let o = c.licz(Probka { teraz: t, etap: etap.into(), zrobione: zr, wszystko: a as u64, wynik: w, zapisane: w, cpu: t, liczylo: 12, ram_wolny: 8 << 30, ram_calosc: 16 << 30, ..Default::default() }, Some(plan));
+                if t > 15.0 && t < koniec * 0.95 {
+                    assert!((o.unwrap() - (koniec - t)).abs() < koniec * 0.08, "{etap} {t:.0}: {o:?} zamiast {:.0}", koniec - t);
+                }
+                (e, t) = (e + 1.0, t + 1.0);
+            }
+        }
     }
 
     /// Dysk zajęty przez inny program: praca staje na kilka sekund. Zegar nie może w tym czasie dojść do zera.

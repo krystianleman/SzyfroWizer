@@ -65,7 +65,7 @@ impl Tymczasowy {
         let zle = |e: std::io::Error| format!("nie można utworzyć folderu w „{}”: {e}", cel.display());
         std::fs::create_dir_all(cel).map_err(zle)?;
         loop {
-            let f = cel.join(format!(".szw_{}_{}.tmp", std::process::id(), NR.fetch_add(1, Relaxed)));
+            let f = cel.join(format!(".szw_{:x}_{:x}.tmp", std::process::id(), NR.fetch_add(1, Relaxed)));
             match std::fs::create_dir(&f) {
                 Ok(()) => return Ok(Tymczasowy(f)),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
@@ -93,7 +93,7 @@ impl Tymczasowy {
 }
 impl Drop for Tymczasowy {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        obce::skasuj(&self.0);
     }
 }
 
@@ -116,12 +116,16 @@ fn chroniony(nazwa: &str, chronione: &[String]) -> bool {
 }
 
 /// Przenosi plik z folderu tymczasowego do docelowego; Some = powód pominięcia.
-fn przenies(tmp: &Path, nazwa: &str, cel: &Path, kol: Kolizja) -> Wynik<Option<String>> {
+/// `dalszy`: zadanie wznowione, więc taki sam plik w folderze docelowym jest nasz.
+fn przenies(tmp: &Path, nazwa: &str, cel: &Path, kol: Kolizja, dalszy: bool) -> Wynik<Option<String>> {
     let pomin = |p: &str| Ok(Some(format!("{nazwa} ({p})")));
     if przez_dowiazanie(cel, rozdziel(nazwa).0) {
         return pomin("na ścieżce jest dowiązanie");
     }
     let baza = cel.join(nazwa);
+    if dalszy && obce::ta_sama_tresc(&tmp.join(nazwa), &baza) {
+        return Ok(None);
+    }
     let zle = |e: std::io::Error| format!("nie można zapisać „{}”: {e}", baza.display());
     std::fs::create_dir_all(baza.parent().unwrap_or(cel)).map_err(zle)?;
     let mut dokad = baza.clone();
@@ -152,7 +156,7 @@ fn przenies(tmp: &Path, nazwa: &str, cel: &Path, kol: Kolizja) -> Wynik<Option<S
 fn jedno(p: &Polecenie, gdzie: &mut dyn FnMut(&mut dyn Iterator<Item = (&str, bool)>) -> Wynik<(PathBuf, Kolizja)>, etap: &str, pr: &Praca) -> Wynik<Wypakowane> {
     let we = Path::new(&p.archiwum);
     if to_szw(we) {
-        let w = szw::rozpakuj_gdzie(we, |i| gdzie(&mut i.pliki.iter().map(|f| (f.nazwa.as_str(), f.folder))), p.wybrane.as_deref(), &p.dostep()?, etap, pr)?;
+        let w = szw::rozpakuj_gdzie(we, |i| gdzie(&mut i.pliki.iter().map(|f| (f.nazwa.as_str(), f.folder))), p.wybrane.as_deref(), &p.dostep()?, etap, p.wznowienie().as_ref(), pr)?;
         return Ok(Wypakowane { plikow: w.plikow, bajtow: w.bajtow, pominiete: w.pominiete, bledy: w.bledy, ..Default::default() });
     }
     let l = obce::lista(we, p.haslo())?;
@@ -165,13 +169,16 @@ fn jedno(p: &Polecenie, gdzie: &mut dyn FnMut(&mut dyn Iterator<Item = (&str, bo
         pr.postep.plik(plik);
         pr.reg.bramka(&pr.st)
     };
-    let w = obce::rozpakuj(we, &cel, p.wybrane.as_deref(), p.haslo(), kol, &mut krok)?;
+    let w = obce::wznow(we, &cel, p.wybrane.as_deref(), p.haslo(), kol, p.wznowienie().as_ref(), &mut krok)?;
     Ok(Wypakowane { plikow: w.plikow, bajtow: w.bajtow, pominiete: w.pominiete, ..Default::default() })
 }
 
 /// `chronione`: nazwy plików archiwów zewnętrznych, małymi literami.
 fn poziom(p: &Polecenie, cel: &Path, kol: Kolizja, chronione: &[String], nr: usize, pr: &Praca) -> Wynik<Wypakowane> {
     let mut tmp: Option<Tymczasowy> = None;
+    if let Some(w) = p.wznowienie() {
+        w.sprzatnij(cel);
+    }
     let mut gdzie = |spis: &mut dyn Iterator<Item = (&str, bool)>| {
         let (mut wpisy, mut zderzenie) = (vec![], false);
         for (n, f) in spis {
@@ -193,7 +200,7 @@ fn poziom(p: &Polecenie, cel: &Path, kol: Kolizja, chronione: &[String], nr: usi
     // bez rozpakowania wnętrza: wszystko trafia tam, gdzie trafiłoby od razu
     let zwykle = |w: &mut Wypakowane, pliki: &[(String, bool)]| -> Wynik<()> {
         for (n, _) in pliki.iter().filter(|x| !x.1) {
-            w.pominiete.extend(przenies(&tmp.0, n, cel, bez_zastapienia(kol, chroniony(n, &chronione)))?);
+            w.pominiete.extend(przenies(&tmp.0, n, cel, bez_zastapienia(kol, chroniony(n, &chronione)), p.wznowione)?);
         }
         Ok(())
     };
@@ -235,7 +242,7 @@ fn poziom(p: &Polecenie, cel: &Path, kol: Kolizja, chronione: &[String], nr: usi
             if let Some((n, przed)) = tekst {
                 // plik .txt z wnętrza o tej samej nazwie też zostaje
                 let kol = if stan(&cel.join(n)) != przed { Kolizja::ZmienNazwe } else { bez_zastapienia(kol, chroniony(n, &chronione)) };
-                w.pominiete.extend(przenies(&tmp.0, n, cel, kol)?);
+                w.pominiete.extend(przenies(&tmp.0, n, cel, kol, p.wznowione)?);
             }
             return Ok(w);
         }

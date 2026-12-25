@@ -32,6 +32,8 @@ const ZASTOJ: u64 = 50;
 struct Flagi {
     pauza: AtomicBool,
     anuluj: AtomicBool,
+    /// anulowane tylko na jakiś czas: gotowa praca ma zostać na dysku
+    zawies: AtomicBool,
     czeka: AtomicU32,
     /// zadanie choć raz stało: pauza albo czekanie na pamięć
     stalo: AtomicBool,
@@ -55,7 +57,18 @@ impl Sterowanie {
         self.0.pauza.store(false, Release)
     }
     pub fn anuluj(&self) {
+        self.0.zawies.store(false, Release);
         self.0.anuluj.store(true, Release)
+    }
+    /// Przerywa pracę tak jak `anuluj`, ale z zachowaniem postępu. Anulowanego zadania już nie zmienia.
+    pub fn zawies(&self) {
+        if !self.0.anuluj.load(Acquire) {
+            self.0.zawies.store(true, Release);
+            self.0.anuluj.store(true, Release);
+        }
+    }
+    pub fn zawieszone(&self) -> bool {
+        self.0.zawies.load(Acquire) || self.0.rodzic.as_ref().is_some_and(|r| r.zawieszone())
     }
     pub fn anulowane(&self) -> bool {
         self.0.anuluj.load(Acquire) || self.0.rodzic.as_ref().is_some_and(|r| r.anulowane())

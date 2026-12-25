@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["cm", "szyfry", "regulator", "obce", "skojarzenia", "harmonogram", "rdzen", "cli"]
+members = ["cm", "szyfry", "regulator", "obce", "skojarzenia", "harmonogram", "dziennik", "rdzen", "cli"]
 exclude = ["okno"]
 
 # LTO włącza dopiero końcowy build (CARGO_PROFILE_RELEASE_LTO=thin)

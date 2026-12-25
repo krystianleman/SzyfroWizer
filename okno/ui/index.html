@@ -39,6 +39,7 @@
     <symbol id="i-panel" viewBox="0 0 24 24"><path d="M3 5h18v14H3zM3 14h18"/></symbol>
     <symbol id="i-oko" viewBox="0 0 24 24"><path d="M2 12c3-5 6-7 10-7s7 2 10 7c-3 5-6 7-10 7s-7-2-10-7z"/><circle cx="12" cy="12" r="3"/></symbol>
     <symbol id="i-dodaj" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-wylacznik" viewBox="0 0 24 24"><path d="M12 3v8M7 6.5a7.5 7.5 0 1010 0"/></symbol>
     <symbol id="i-klodka" viewBox="0 0 24 24"><path d="M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 017 0v3"/></symbol>
   </svg>
 
@@ -53,24 +54,32 @@
       <button data-akcja="klucze" title="Utwórz zestaw kluczy, zmień zamki archiwum"><svg><use href="#i-klucze"/></svg><span>Klucze</span></button>
     </div>
     <div class="akcje akcje-prawe">
+      <button id="okno-przerwy" title="Przerwa w pracy i wyłączenie komputera" aria-label="Przerwa w pracy i wyłączenie komputera"><svg><use href="#i-wylacznik"/></svg></button>
       <button data-akcja="program" title="Ustawienia programu" aria-label="Ustawienia programu"><svg><use href="#i-ustawienia"/></svg></button>
       <button id="przelacz-zadania" title="Pokaż lub ukryj zadania (Ctrl+J)" aria-label="Zadania" aria-expanded="true" aria-controls="zadania"><svg><use href="#i-panel"/></svg><span class="licznik" id="licznik" hidden></span></button>
     </div>
   </header>
 
   <div class="uklad" id="uklad">
-    <div class="bok">
-      <nav class="drzewo" aria-label="Foldery"><ul role="tree" id="drzewo" aria-label="Foldery"></ul></nav>
-      <section class="silnik" aria-label="Obciążenie komputera">
-        <div class="paczek-miejsce" id="paczek"></div>
-        <div class="bieg">
-          <p class="bieg-nazwa"><span id="bieg-nazwa">Drzemka</span> <span id="bieg-procent"></span></p>
-        </div>
-        <dl class="mierniki" id="mierniki"></dl>
+    <div class="dok bok" id="dok-lewy">
+      <section class="sekcja foldery" data-sekcja="foldery" aria-label="Foldery">
+        <div class="uchwyt-sekcji" tabindex="0" role="button" aria-haspopup="menu" title="Przeciągnij, żeby przenieść sekcję. Z klawiatury: strzałki, Enter otwiera menu."><svg aria-hidden="true"><use href="#i-uchwyt"/></svg><span>Foldery</span></div>
+        <nav class="drzewo" aria-label="Foldery"><ul role="tree" id="drzewo" aria-label="Foldery"></ul></nav>
       </section>
+      <section class="sekcja obciazenie" data-sekcja="obciazenie" aria-label="Obciążenie komputera">
+        <div class="uchwyt-sekcji" tabindex="0" role="button" aria-haspopup="menu" title="Przeciągnij, żeby przenieść sekcję. Z klawiatury: strzałki, Enter otwiera menu."><svg aria-hidden="true"><use href="#i-uchwyt"/></svg><span>Obciążenie</span></div>
+        <div class="silnik">
+          <div class="paczek-miejsce" id="paczek"></div>
+          <div class="bieg">
+            <p class="bieg-nazwa"><span id="bieg-nazwa">Drzemka</span> <span id="bieg-procent"></span></p>
+          </div>
+          <dl class="mierniki" id="mierniki"></dl>
+        </div>
+      </section>
+      <div class="przegroda" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Szerokość lewego paska"></div>
     </div>
 
-    <div class="srodek">
+    <div class="srodek" id="srodek">
     <main class="przegladarka">
       <div class="nawigacja">
         <button id="wstecz" title="Wstecz (Alt+←)" aria-label="Wstecz"><svg><use href="#i-wstecz"/></svg></button>
@@ -94,15 +103,28 @@
     </main>
 
     <div class="baner" id="baner" role="alert" hidden></div>
-    <aside class="zadania" id="zadania" aria-label="Zadania">
+    <div class="pas-przerwy" id="przerwa" role="status" hidden></div>
+    <div class="dok" id="dok-dolny">
+    <section class="sekcja zadania" id="zadania" data-sekcja="zadania" aria-label="Zadania">
+      <div class="zadania-gora">
+        <div class="uchwyt-sekcji" tabindex="0" role="button" aria-haspopup="menu" title="Przeciągnij, żeby przenieść sekcję. Z klawiatury: strzałki, Enter otwiera menu."><svg aria-hidden="true"><use href="#i-uchwyt"/></svg><span>Zadania</span></div>
+        <p class="karty-pusto" id="karty-pusto">Zaznacz pliki i wybierz działanie albo upuść je na okno.</p>
+        <label class="wylacznik" title="Po ostatnim zadaniu program odlicza minutę i wyłącza komputer. Odliczanie możesz przerwać."><input type="checkbox" role="switch" id="wylacz-po"><span>Wyłącz komputer po zadaniach</span></label>
+        <button type="button" class="przycisk maly" id="przerwij" title="Zatrzymaj wszystkie zadania i zapisz ich postęp na dysku" hidden>Przerwij wszystko</button>
+      </div>
       <div class="karty" id="karty">
         <div class="grupy" id="grupy" role="status"></div>
         <ol id="trwajace" aria-label="Zadania w toku"></ol>
         <div class="zakonczone-pasek" id="zakonczone-pasek" hidden><h2>Zakończone</h2><button id="wyczysc">Wyczyść</button></div>
         <ol id="zakonczone" aria-label="Zadania zakończone"></ol>
-        <p class="karty-pusto" id="karty-pusto">Zaznacz pliki i wybierz działanie albo upuść je na okno. Tutaj zobaczysz postęp.</p>
       </div>
-    </aside>
+    </section>
+      <div class="przegroda" role="separator" tabindex="0" aria-orientation="horizontal" aria-label="Wysokość dolnego paska"></div>
+    </div>
+    </div>
+
+    <div class="dok" id="dok-prawy">
+      <div class="przegroda" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Szerokość prawego paska"></div>
     </div>
   </div>
 

@@ -5,8 +5,9 @@ use obce::{Format, Kolizja};
 use rdzen::format::Archiwum;
 use rdzen::prognoza::{self, Korekta};
 use rdzen::dysk::Szybkosc;
+use rdzen::wznow::{Odczyt, Ustawienie};
 use rdzen::{blad, naprawa, pakuj, rozpakuj, Plan, Praca, Wynik, ANULOWANO};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -14,7 +15,7 @@ use std::sync::Mutex;
 use std::time::Instant;
 use szyfry::{czytaj_kaskade, Dostep, Kdf, KluczPrywatny, KluczPubliczny, Krypto, NowyZamek};
 
-#[derive(Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 pub struct Polecenie {
     pub cmd: String,
@@ -66,6 +67,23 @@ pub struct Polecenie {
     pub zachowaj_haslo: bool,
     /// nazwa hasła domyślnego
     pub nazwa: String,
+    /// opis karty zadania; silnik tylko go przechowuje i oddaje po wznowieniu
+    pub karta: Option<Value>,
+    /// przerwa i wyłączenie: co (`wylacz`, `przerwa`), kiedy (`teraz`, `godzina`, `po_zadaniach`), czas unix początku i końca
+    pub co: String,
+    pub kiedy: String,
+    pub o_czasie: i64,
+    pub wznow_o: i64,
+    /// folder na plik tymczasowy przy pakowaniu; pusty = obok archiwum
+    pub tmp_folder: String,
+    /// Trzy pola ustawia sam serwer. Plik, w którym powstaje archiwum: z nim da się wrócić do przerwanej pracy.
+    pub tmp: String,
+    /// co leżało pod nazwą docelową w chwili zlecenia
+    pub cel_byl: Option<pakuj::StanCelu>,
+    /// zadanie było już zaczęte
+    pub wznowione: bool,
+    /// procesy, które je robiły
+    pub pidy: Vec<u32>,
 }
 impl Default for Polecenie {
     fn default() -> Self {
@@ -76,8 +94,34 @@ impl Default for Polecenie {
             haslo_klucza: s(), bez_hasla: s(), ukryj_nazwy: true, slownik_mb: 0, watki: 0, ram_mb: 0, test_po: true, czesci_mb: 0, wybrane: None,
             kolizja: "nazwa".into(), wewnetrzne: false, po_sukcesie: s(), grupa: s(), grupa_ile: 0, nowe_haslo: s(), nowy_klucz: s(), nr: 0, prywatny: s(), odcisk: s(),
             ids: vec![], rozszerzenia: vec![], wlacz: true, okno_exe: s(),
-            hid: s(), wpis: None, zachowaj_haslo: false, nazwa: s(),
+            hid: s(), wpis: None, zachowaj_haslo: false, nazwa: s(), karta: None, co: s(), kiedy: s(), o_czasie: 0, wznow_o: 0, tmp_folder: s(), tmp: s(), cel_byl: None, wznowione: false, pidy: vec![],
         }
+    }
+}
+
+/// Plik tymczasowy na dysku wskazanym przez użytkownika. None: ma powstać obok archiwum. Err: powód, dla którego też obok.
+pub fn tmp_na_dysku(p: &Polecenie) -> Result<Option<PathBuf>, String> {
+    if p.tmp_folder.is_empty() || p.cel.is_empty() || !matches!(p.cmd.as_str(), "spakuj" | "zaszyfruj") {
+        return Ok(None);
+    }
+    let odmowa = |s: String| Err(format!("plik tymczasowy powstał obok archiwum: {s}"));
+    let (f, cel) = (Path::new(&p.tmp_folder), std::path::absolute(&p.cel).map_err(|e| e.to_string())?);
+    if !f.is_absolute() {
+        return odmowa(format!("„{}” to nie jest pełna ścieżka", f.display()));
+    }
+    if let Err(e) = std::fs::create_dir_all(f) {
+        return odmowa(format!("folder „{}” jest niedostępny ({e})", f.display()));
+    }
+    let plik = pakuj::tymczasowy(&f.join(cel.file_name().unwrap_or_default()));
+    // na tym samym dysku kopiowanie tylko dołożyłoby pracy
+    if rdzen::dysk::wolumin(&plik) == rdzen::dysk::wolumin(&cel) {
+        return Ok(None);
+    }
+    let razem: u64 = pakuj::zbierz(&p.wejscia(), &[]).map_or(0, |w| w.0.iter().map(|x| x.rozm).sum());
+    let trzeba = razem + razem / 100 * p.naprawa as u64 + (256 << 20);
+    match rdzen::dysk::wolne(&plik) {
+        Some(w) if w < trzeba => odmowa(format!("na dysku z „{}” jest za mało miejsca (wolne {:.1} GB, potrzeba do {:.1} GB)", f.display(), w as f64 / 1e9, trzeba as f64 / 1e9)),
+        _ => Ok(Some(plik)),
     }
 }
 
@@ -134,6 +178,9 @@ impl Polecenie {
     }
     pub fn haslo(&self) -> Option<&str> {
         Some(self.haslo.as_str()).filter(|h| !h.is_empty())
+    }
+    pub fn wznowienie(&self) -> Option<obce::Wznowienie> {
+        self.wznowione.then(|| obce::Wznowienie { pidy: self.pidy.clone() })
     }
     fn wejscia(&self) -> Vec<PathBuf> {
         self.wejscie.iter().map(PathBuf::from).collect()
@@ -236,12 +283,17 @@ impl Pamiec {
         Some(s)
     }
     /// Zapowiada etapy pakowania, żeby od początku było wiadomo, ile zostało.
-    fn zaplanuj(&self, p: &Polecenie, pr: &Praca) {
+    fn zaplanuj(&self, p: &Polecenie, tmp: Option<&Path>, pr: &Praca) {
         let szw = p.format == "szw";
         // małe zadanie skończy się szybciej niż pomiar
         let duze = || pakuj::zbierz(&p.wejscia(), &[]).is_ok_and(|w| w.0.iter().map(|x| x.rozm).sum::<u64>() >= 256 << 20);
         pr.postep.etap("Skanowanie", 0);
-        let dysk = if duze() { self.dysk(&p.cel) } else { None };
+        let (mut dysk, mut dysk_tmp) = (None, None);
+        if duze() {
+            dysk = self.dysk(&p.cel);
+            // dopiero w innym folderze jest to inny dysk, patrz `tmp_na_dysku`
+            dysk_tmp = tmp.filter(|t| Some(*t) != Path::new(&p.cel).parent().map(|f| f.join(t.file_name().unwrap_or_default())).as_deref()).and_then(|t| self.dysk(&t.to_string_lossy()));
+        }
         let udzial_testu = match (p.format.as_str(), p.poziom) {
             ("szw", 0 | 10..) => 1.0,
             ("szw", 1..=3) => 0.5,
@@ -251,14 +303,14 @@ impl Pamiec {
             ("7z" | "tar.xz", _) => 0.08,
             _ => 0.2,
         };
-        pr.postep.ustaw_plan(Plan { naprawa: if szw { p.naprawa } else { 0 }, test_po: p.test_po, czesci: if szw { p.czesci_mb << 20 } else { 0 }, udzial_testu, na_zapas: format(&p.format).map_or(0, |f| obce::na_zapas(f, p.poziom)), dysk });
+        pr.postep.ustaw_plan(Plan { naprawa: if szw { p.naprawa } else { 0 }, test_po: p.test_po, czesci: if szw { p.czesci_mb << 20 } else { 0 }, udzial_testu, na_zapas: format(&p.format).map_or(0, |f| obce::na_zapas(f, p.poziom)), dysk, dysk_tmp });
     }
     fn naucz(&self, p: &Polecenie, w: &pakuj::Podsumowanie, pr: &Praca) {
         let o = self.ostatnia.lock().unwrap().take();
         let Some((_, _, s)) = o.filter(|o| o.0 == p.wejscie && o.1 == Self::klucz(p) && p.slownik_mb == 0 && p.watki == 0) else { return };
         // krótkie zadania mierzą głównie start programu, nie szybkość
         // a przerwane pauzą albo czekaniem na pamięć mierzą przerwę
-        if w.sekundy < 1.0 || !p.test_po || pr.st.stalo() {
+        if w.sekundy < 1.0 || p.wznowione || !p.test_po || pr.st.stalo() {
             return;
         }
         let Some(c) = s[p.poziom.min(12) as usize] else { return };
@@ -298,7 +350,7 @@ fn format(s: &str) -> Wynik<Format> {
     })
 }
 
-fn spakuj_obcy(p: &Polecenie, pr: &Praca) -> Wynik<Value> {
+fn spakuj_obcy(p: &Polecenie, tmp: Option<PathBuf>, pr: &Praca) -> Wynik<Value> {
     let t = std::time::Instant::now();
     if !p.klucze.is_empty() || !p.plik_klucz.is_empty() {
         return blad("klucze działają tylko w formacie .szw");
@@ -316,7 +368,11 @@ fn spakuj_obcy(p: &Polecenie, pr: &Praca) -> Wynik<Value> {
     }
     let _ram = pr.reg.rezerwuj(700 << 20, &pr.st).ok_or(ANULOWANO)?;
     // dawne archiwum zastępujemy dopiero sprawdzonym nowym
-    let tmp = pakuj::tymczasowy(&cel);
+    let tmp = tmp.unwrap_or_else(|| pakuj::tymczasowy(&cel));
+    if let Some(w) = p.wznowienie() {
+        pakuj::usun_robocze(&tmp, &cel);
+        w.sprzatnij(cel.parent().unwrap_or(&cel));
+    }
     let mut kiedy = std::time::Instant::now();
     let mut krok = |n: u64, plik: &str| {
         pr.postep.zrobione.store(n, std::sync::atomic::Ordering::Relaxed);
@@ -330,17 +386,17 @@ fn spakuj_obcy(p: &Polecenie, pr: &Praca) -> Wynik<Value> {
     };
     pr.postep.etap("Kompresja", przed);
     let wynik = obce::spakuj(&tmp, f, &we, p.poziom.min(9), p.haslo(), &mut krok).and_then(|w| {
+        let gotowy = pakuj::przenies_do_celu(&tmp, &cel, None, pr)?;
         if p.test_po {
             pr.postep.etap("Test", przed);
-            obce::sprawdz(&tmp, p.haslo(), &mut krok).map_err(|e| if e == obce::ANULOWANO { e } else { format!("archiwum nie przeszło testu odczytu: {e}") })?;
+            obce::sprawdz(&gotowy, p.haslo(), &mut krok).map_err(|e| if e == obce::ANULOWANO { e } else { format!("archiwum nie przeszło testu odczytu: {e}") })?;
         }
-        std::fs::rename(&tmp, &cel).map_err(|e| format!("nie mogę zapisać „{}”: {e}", cel.display()))?;
-        Ok(w)
+        let dokad = pakuj::wolny_cel(&cel, p.cel_byl);
+        std::fs::rename(&gotowy, &dokad).map_err(|e| format!("nie mogę zapisać „{}”: {e}", dokad.display()))?;
+        Ok((w, dokad))
     });
-    if wynik.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    let w = wynik?;
+    pakuj::usun_robocze(&tmp, &cel);
+    let (w, cel) = wynik?;
     let test = if p.test_po { "PASS" } else { "NOT_RUN" };
     pom.extend(w.pominiete);
     let po = std::fs::metadata(&cel).map_or(0, |m| m.len());
@@ -476,6 +532,7 @@ fn z_domyslnym(p: &Polecenie, pr: &Praca, pam: &Pamiec) -> Wynik<Value> {
     match hasla::dobierz(p, pr)? {
         Proba::Zbedna => wykonaj_z(p, pr, pam),
         Proba::Trafione { nazwa, haslo } => {
+            dziennik::tajne(&haslo);
             let mut w = wykonaj_z(&Polecenie { haslo, ..p.clone() }, pr, pam)?;
             w["haslo_domyslne"] = nazwa.into();
             Ok(w)
@@ -487,6 +544,7 @@ fn z_domyslnym(p: &Polecenie, pr: &Praca, pam: &Pamiec) -> Wynik<Value> {
 }
 
 pub fn wykonaj(p: &Polecenie, pr: &Praca, pam: &Pamiec) -> Wynik<Value> {
+    [&p.haslo, &p.haslo_klucza, &p.nowe_haslo].into_iter().for_each(|h| dziennik::tajne(h));
     if matches!(p.cmd.as_str(), "rozpakuj" | "odszyfruj" | "sprawdz" | "lista" | "info") { z_domyslnym(p, pr, pam) } else { wykonaj_z(p, pr, pam) }
 }
 
@@ -505,25 +563,57 @@ fn wykonaj_z(p: &Polecenie, pr: &Praca, pam: &Pamiec) -> Wynik<Value> {
             if p.cel.is_empty() {
                 return blad("podaj nazwę archiwum");
             }
-            pam.zaplanuj(&p, pr);
+            // serwer wybrał już miejsce; polecenie z konsoli i z harmonogramu wybiera je tutaj
+            let (mut tmp, mut obok) = (Some(PathBuf::from(&p.tmp)).filter(|_| !p.tmp.is_empty()), None);
+            if tmp.is_none() {
+                match tmp_na_dysku(&p) {
+                    Ok(t) => tmp = t,
+                    Err(e) => obok = Some(e),
+                }
+            }
+            pam.zaplanuj(&p, tmp.as_deref(), pr);
             // stan sprzed pakowania: późniejsza zmiana w źródłach zatrzyma ich usunięcie
-            let przed = if p.po_sukcesie == "kosz" { Some(stan_zrodel(&p)?) } else { None };
+            let przed = if p.po_sukcesie == "kosz" { if p.wznowione { Some(stan_zrodel(&p).unwrap_or_default()) } else { Some(stan_zrodel(&p)?) } } else { None };
             let dokoncz = |mut w: Value| {
                 if let Some(s) = &przed {
-                    let r = zrodla_do_kosza(&p, s, &w, pr);
+                    let r = if w["inne_zrodla"] == true { blad("pliki źródłowe zostały, bo zmieniły się od czasu spakowania") } else { zrodla_do_kosza(&p, s, &w, pr) };
                     w["zrodla_usuniete"] = r.is_ok().into();
                     w["uwaga"] = json!(r.err());
+                }
+                let inny = std::path::absolute(&p.cel).ok().zip(w["plik"].as_str()).and_then(|(c, jest)| {
+                    let c = c.display().to_string();
+                    (jest != c && jest != c.clone() + ".001").then(|| format!("pod nazwą „{c}” pojawił się w międzyczasie inny plik, więc archiwum zapisano jako „{jest}”"))
+                });
+                if let Some(i) = inny {
+                    w["uwaga"] = json!(match w["uwaga"].as_str() { Some(u) => format!("{i}; {u}"), None => i });
+                }
+                if w["uwaga"].is_null() {
+                    w["uwaga"] = json!(obok);
                 }
                 w
             };
             if p.format != "szw" {
-                return spakuj_obcy(&p, pr).map(dokoncz);
+                return spakuj_obcy(&p, tmp, pr).map(dokoncz);
             }
-            let op = pakuj::Opcje {
-                poziom: p.poziom, duplikaty: p.duplikaty, wnetrze: p.wnetrze, filtry: p.filtry, naprawa: p.naprawa, krypto: p.krypto()?,
-                ukryj_nazwy: p.ukryj_nazwy, slownik_mb: p.slownik_mb, watki: p.watki, test_po: p.test_po, czesci_mb: p.czesci_mb,
+            let spakuj = |od_nowa: bool| {
+                let dziennik = if p.tmp.is_empty() { None } else {
+                    let tmp = PathBuf::from(&p.tmp);
+                    // dziennik, którego nie da się teraz odczytać, zatrzymuje zadanie: postęp dalej w nim jest
+                    let stary = if od_nowa || !p.wznowione { None } else { Odczyt::wczytaj(&tmp, harmonogram::dpapi)?.map(Box::new) };
+                    Some(Ustawienie { tmp, chron: harmonogram::dpapi, stary })
+                };
+                let op = pakuj::Opcje {
+                    poziom: p.poziom, duplikaty: p.duplikaty, wnetrze: p.wnetrze, filtry: p.filtry, naprawa: p.naprawa,
+                    // zaczęte archiwum ma już swoje klucze; pliku klucza mogłoby teraz nie być
+                    krypto: if dziennik.as_ref().is_some_and(|d| d.stary.is_some()) { None } else { p.krypto()? },
+                    ukryj_nazwy: p.ukryj_nazwy, slownik_mb: p.slownik_mb, watki: p.watki, test_po: p.test_po, czesci_mb: p.czesci_mb, dziennik, tmp: tmp.clone(), cel_byl: p.cel_byl,
+                };
+                pakuj::pakuj(&p.wejscia(), Path::new(&p.cel), op, pr)
             };
-            let w = pakuj::pakuj(&p.wejscia(), Path::new(&p.cel), op, pr)?;
+            let w = match spakuj(false) {
+                Err(e) if p.wznowione && e.starts_with(pakuj::ZLY_POSTEP) => spakuj(true)?,
+                w => w?,
+            };
             pam.naucz(&p, &w, pr);
             serde_json::to_value(w).map_err(|e| e.to_string()).map(dokoncz)
         }
@@ -615,6 +705,7 @@ fn wykonaj_z(p: &Polecenie, pr: &Praca, pam: &Pamiec) -> Wynik<Value> {
         "menu" => skojarzenia::menu(p.wlacz, Path::new(&p.okno_exe)).map(|_| json!({})),
         // przed usunięciem plików; wpisy drugiej, przenośnej kopii programu zostają
         "odinstaluj" => {
+            crate::przerwa::autostart(false);
             let zadan = harmonogram()?.usun_wszystkie();
             let nasze = skojarzenia::wskazuja(Path::new(&p.okno_exe));
             if nasze {

@@ -9,6 +9,9 @@ import { zapytajO, otwarte, FILTR_ARCHIWA } from "./okienka.js";
 import { oknoKluczy } from "./klucze.js";
 import { oknoProgramu } from "./program.js";
 import { oknoHarmonogramu, uruchomTeraz, sprawdzNieudane } from "./harmonogram.js";
+import * as Uklad from "./uklad.js";
+import * as Przerwa from "./przerwa.js";
+import * as Widzet from "./widzet.js";
 
 // ---------- działania ----------
 
@@ -160,7 +163,7 @@ function baner(tekst, dzialanie) {
   b.replaceChildren(...(tekst ? [el("span", {}, tekst), ...(dzialanie ? [dzialanie] : []), przycisk("Zamknij", () => baner(""), "maly")] : []));
 }
 Silnik.on("stop", async (m) => {
-  const n = Zad.przerwane();
+  const n = Zad.osieroc();
   Zad.widocznosc(widac);
   const powod = m.szczegoly ? " Szczegóły: " + m.szczegoly.split("\n").pop().slice(0, 300) : "";
   const recznie = przycisk("Uruchom ponownie", () => { baner(""); Silnik.uruchom().catch((e) => baner(String(e), recznie)); }, "maly");
@@ -168,7 +171,7 @@ Silnik.on("stop", async (m) => {
   if (m.samoczynnie) {
     try {
       await Silnik.uruchom();
-      return baner(`Silnik przestał działać i został uruchomiony ponownie.${n ? " Przerwane zadania możesz ponowić z ich kart." : ""}${powod}`);
+      return baner(`Silnik przestał działać i został uruchomiony ponownie.${n ? " Wraca do przerwanych zadań." : ""}${powod}`);
     } catch (e) {
       return baner(String(e), recznie);
     }
@@ -176,18 +179,25 @@ Silnik.on("stop", async (m) => {
   baner(`Silnik przestał działać${m.kod !== null && m.kod !== undefined ? " (kod " + m.kod + ")" : ""}.${powod}`, recznie);
 });
 
+// zadania po poprzednim silniku: po awarii, wyłączeniu komputera albo przerwie
+Silnik.on("gotowy", () => Silnik.wyslij({ cmd: "przejmij" }).catch(() => {}));
 Silnik.on("blad", (m) => dymek(String(m.blad || "Silnik nie zrozumiał polecenia.")));
 
 sluchaj("zamykanie", async () => {
-  const n = Zad.trwa().length;
-  if (!n) return wywolaj("zamknij");
+  const n = Przerwa.zapisana() || !Silnik.dziala ? 0 : Zad.trwa().length;
+  const wyl = Przerwa.wylaczenieWPlanie();
+  if (!n && !wyl) return wywolaj("zamknij");
+  if (!n) return (await zapytajO("Komputer się nie wyłączy", "Zamknięcie okna odwołuje zaplanowane wyłączenie komputera.", [["Zamknij program", true], ["Wróć", null, "glowny"]])) && wywolaj("zamknij");
   // zadania bez hasła silnik już oddał, więc w tle nikt ich nie dokończy
   const h = Zad.trwa().filter((z) => z.haslo).length;
   const bezHasla = h ? ` ${odmiana(h, "zadanie czeka na hasło i nie zostanie wykonane", "zadania czekają na hasło i nie zostaną wykonane", "zadań czeka na hasło i nie zostanie wykonanych")}.` : "";
-  const co = await zapytajO("Zadania jeszcze trwają", `${odmiana(n, "zadanie nie jest skończone", "zadania nie są skończone", "zadań nie jest skończonych")}. Po zamknięciu okna silnik może dokończyć je w tle, bez okna z postępem. Wstrzymane zadania zostaną wznowione.${bezHasla}`,
-    [["Wróć", null], ["Anuluj zadania i zamknij", "anuluj"], ["Dokończ w tle", "tlo", "glowny"]]);
+  const co = await zapytajO("Zadania jeszcze trwają", `${odmiana(n, "zadanie nie jest skończone", "zadania nie są skończone", "zadań nie jest skończonych")}. Po zamknięciu okna silnik może dokończyć je w tle, bez okna z postępem. Wstrzymane zadania zostaną wznowione. Możesz też przerwać pracę: program zapisze postęp i wróci do niej przy następnym uruchomieniu.${bezHasla}${wyl ? " Zamknięcie okna odwołuje zaplanowane wyłączenie komputera." : ""}`,
+    [["Wróć", null], ["Anuluj zadania i zamknij", "anuluj"], ["Przerwij, wznów później", "przerwij"], ["Dokończ w tle", "tlo", "glowny"]], "szersze");
   if (!co) return;
-  if (co === "anuluj") await Zad.anulujWszystkie();
+  if (co === "przerwij") {
+    dymek("Zapisuję postęp zadań…", 8000);
+    if (!(await Przerwa.przerwijIPoczekaj())) return dymek("Zadania jeszcze się nie zatrzymały. Spróbuj zamknąć program za chwilę.", 8000);
+  } else if (co === "anuluj") await Zad.anulujWszystkie();
   // wstrzymane zadanie bez okna wisiałoby bez końca
   else for (const z of Zad.trwa()) if (z.stan === "pauza") await Silnik.wyslij({ cmd: "wznow", id: z.id }).catch(() => {});
   wywolaj("zamknij");
@@ -196,7 +206,7 @@ sluchaj("zamykanie", async () => {
 // ---------- widok ----------
 
 let widac = true;
-const zmianaWidoku = (w) => { widac = w; Zad.widocznosc(w); if (w) Eks.odswiezDyski(); };
+const zmianaWidoku = (w) => { widac = w; Zad.widocznosc(w); Widzet.widac(w); if (w) Eks.odswiezDyski(); };
 sluchaj("widocznosc", (w) => zmianaWidoku(w && !document.hidden));
 document.addEventListener("visibilitychange", () => zmianaWidoku(!document.hidden));
 
@@ -205,6 +215,7 @@ function pasekZadan(na) {
   const pokaz = na ?? u.classList.contains("bez-zadan");
   u.classList.toggle("bez-zadan", !pokaz);
   $("przelacz-zadania").setAttribute("aria-expanded", String(pokaz));
+  Uklad.przelicz();
 }
 $("przelacz-zadania").onclick = () => { pasekZadan(); pamietaj("zadania", !$("uklad").classList.contains("bez-zadan")); };
 
@@ -231,9 +242,14 @@ addEventListener("contextmenu", (e) => { if (!e.target.matches("input")) e.preve
 
 // ---------- start ----------
 
+Uklad.start();
 pasekZadan(przypomnij("zadania", true));
+Przerwa.start({ zapisuje: Zad.liczone, odPoczatku: Zad.odPoczatku, poZmianie: Zad.ile });
 await Zad.start({
+  // w przerwie postęp jest na dysku, a planowanego wyłączenia zamknięte okno by nie dopilnowało
+  pilnuj: (n, przycisk) => (przycisk ? !Przerwa.trwaPrzerwa() && n : (Przerwa.zapisana() || !Silnik.dziala ? 0 : n) + Przerwa.wylaczenieWPlanie()),
   naKoniec: (z, m) => {
+    if (!widac) Widzet.zakonczone(z, m);
     const w = m.wynik || {};
     if (m.ok) {
       Eks.odswiezGdy(z.rodzaj === "rozpakuj" || z.rodzaj === "odszyfruj" ? folderPliku(w.folder || z.cmd.cel) : folderPliku(w.plik || z.cmd.cel || ""));
@@ -245,6 +261,7 @@ await Zad.start({
   },
   ponownie: ponow,
 });
+Widzet.start();
 await Eks.start({ naZmiane: dopasujPasek, menuKontekstowe: menu, naPrzeciaganie: przeciagnij });
 wywolaj("pokaz_okno");
 setInterval(() => widac && Eks.odswiezDyski(), 5000);

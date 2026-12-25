@@ -4,6 +4,7 @@ use std::fs::File;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::{FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 const MB: usize = 1 << 20;
@@ -43,6 +44,88 @@ pub fn wolumin(cel: &Path) -> Option<String> {
     };
     let dl = b.iter().position(|x| *x == 0)?;
     ok.then(|| format!("{}{nr:08x}", String::from_utf16_lossy(&b[..dl]).to_lowercase()))
+}
+
+/// Dopisuje do błędu kod „urządzenia nie ma”, gdy któraś ze ścieżek leży na niedostępnym dysku: po odłączeniu
+/// Windows potrafi zgłosić zwykłe „nie można odnaleźć ścieżki”.
+pub fn oznacz(blad: String, sciezki: &[PathBuf]) -> String {
+    if obce::kod_windows(&blad).is_none() || obce::przerywa(&blad) {
+        return blad;
+    }
+    match sciezki.iter().find(|p| !dostepny(p)) {
+        Some(p) => format!("{blad}; dysk z „{}” jest niedostępny (os error 1167)", p.display()),
+        None => blad,
+    }
+}
+pub fn wolne(p: &Path) -> Option<u64> {
+    wolne_miejsce(&folder(p)?)
+}
+/// Czy odpowiada katalog główny dysku albo udziału sieciowego.
+pub fn dostepny(p: &Path) -> bool {
+    std::path::absolute(p).ok().and_then(|p| p.ancestors().last().map(|k| std::fs::metadata(k).is_ok())).unwrap_or(false)
+}
+
+/// Litera dysku, z którego pochodzi ścieżka; None dla udziału sieciowego.
+pub fn litera(p: &Path) -> Option<char> {
+    use std::path::{Component, Prefix::*};
+    match std::path::absolute(p).ok()?.components().next()? {
+        Component::Prefix(x) => match x.kind() {
+            Disk(d) | VerbatimDisk(d) => Some((d as char).to_ascii_uppercase()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Kolejka do dysku talerzowego, z którego czytamy i na którym zapisujemy: odczyt i zapis idą na zmianę, dużymi porcjami.
+/// Bez niej głowica skacze między źródłami i archiwum (pomiar na dysku USB: 4 MB/s zamiast kilkudziesięciu).
+#[derive(Default)]
+pub(crate) struct Glowica {
+    zajeta: Mutex<bool>,
+    wolna: Condvar,
+}
+/// Zwalnia dysk przy zniszczeniu, także w innym wątku niż ten, który go zajął.
+pub(crate) struct Zajeta<'a>(&'a Glowica);
+impl Glowica {
+    pub fn zajmij(&self) -> Zajeta<'_> {
+        let z = self.zajeta.lock().unwrap_or_else(|e| e.into_inner());
+        *self.wolna.wait_while(z, |z| *z).unwrap_or_else(|e| e.into_inner()) = true;
+        Zajeta(self)
+    }
+}
+impl Drop for Zajeta<'_> {
+    fn drop(&mut self) {
+        *self.0.zajeta.lock().unwrap_or_else(|e| e.into_inner()) = false;
+        self.0.wolna.notify_one();
+    }
+}
+
+/// Dysk talerzowy traci dużo czasu na skakanie między plikami.
+pub fn talerzowy(p: &Path) -> bool {
+    extern "system" {
+        fn CreateFileW(n: *const u16, d: u32, s: u32, b: *const u8, c: u32, f: u32, t: *mut u8) -> isize;
+        fn DeviceIoControl(h: isize, k: u32, we: *const u8, n: u32, wy: *mut u8, m: u32, ile: *mut u32, o: *mut u8) -> i32;
+        fn CloseHandle(h: isize) -> i32;
+    }
+    let Some(d) = litera(p) else { return true };
+    let n: Vec<u16> = format!("\\\\.\\{d}:").encode_utf16().chain([0]).collect();
+    // SAFETY: uchwyt bez praw dostępu, bufory o podanych długościach, uchwyt zawsze zamykany
+    unsafe {
+        let h = CreateFileW(n.as_ptr(), 0, 3, std::ptr::null(), 3, 0, std::ptr::null_mut());
+        if h == -1 {
+            return false;
+        }
+        // STORAGE_PROPERTY_QUERY { właściwość, PropertyStandardQuery = 0 }; odpowiedź: wersja, rozmiar, wartość 0/1
+        let pytaj = |co: u32| {
+            let (we, mut wy, mut n) = ([co, 0, 0], [0u32; 3], 0);
+            let ok = DeviceIoControl(h, 0x2D1400, we.as_ptr().cast(), 12, wy.as_mut_ptr().cast(), 12, &mut n, std::ptr::null_mut());
+            (ok != 0 && n >= 9).then_some(wy[2] & 0xFF != 0)
+        };
+        // 7 = kara za skok głowicy. Dyski na USB zwykle nie odpowiadają: wtedy o SSD świadczy TRIM (8)
+        let w = pytaj(7).unwrap_or_else(|| pytaj(8) != Some(true));
+        CloseHandle(h);
+        w
+    }
 }
 
 /// None: nie wiadomo (brak miejsca lub prawa zapisu, dysk nie odpowiada). To nigdy nie jest błąd zadania.

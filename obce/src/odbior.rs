@@ -1,6 +1,7 @@
 //! Wspólna strona odbiorcza wszystkich formatów: wybór plików, kolizje, bezpieczny zapis,
 //! czasy modyfikacji, postęp i przerwanie. Bez folderu docelowego tylko sprawdza dane.
 
+use crate::awarie::{self, Wznowienie};
 use crate::sciezki::{self, Tymczasowy};
 use crate::{Kolizja, Krok, Podsumowanie, Wynik, ANULOWANO};
 use std::collections::{HashMap, HashSet};
@@ -32,6 +33,8 @@ pub struct Odbior<'a> {
     archiwum: Option<(PathBuf, bool)>,
     /// Powtórzona nazwa to zwykła nowsza wersja pliku (dopisywany TAR), nie trzeba ostrzegać.
     powtorki_zwykle: bool,
+    /// Dokańczanie przerwanego rozpakowania.
+    wznowienie: Option<Wznowienie>,
     bufor: Vec<u8>,
 }
 
@@ -94,6 +97,7 @@ impl<'a> Odbior<'a> {
             odlozone: None,
             archiwum: None,
             powtorki_zwykle: false,
+            wznowienie: None,
             bufor: vec![0; 1 << 17],
         }
     }
@@ -101,6 +105,42 @@ impl<'a> Odbior<'a> {
     /// Plik o tej samej nazwie co samo archiwum nie może go zastąpić.
     pub fn chron(&mut self, archiwum: &Path, rar: bool) {
         self.archiwum = std::fs::canonicalize(sciezki::dluga(archiwum)).ok().map(|p| (p, rar));
+    }
+
+    pub fn wznow(&mut self, w: &Wznowienie) {
+        if let Some(c) = &self.cel {
+            w.sprzatnij(c);
+        }
+        self.wznowienie = Some(w.clone());
+    }
+
+    /// Istniejące pliki, które mogły powstać z tej nazwy przed przerwaniem: „a.txt”, „a (2).txt”…
+    fn wczesniejsze<'p>(&'p self, p: &'p Path) -> impl Iterator<Item = PathBuf> + use<'p, 'a> {
+        let rdzen = p.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let rozsz = p.extension().map(|r| format!(".{}", r.to_string_lossy())).unwrap_or_default();
+        std::iter::once(p.to_path_buf())
+            .chain((2u32..).map(move |i| p.with_file_name(format!("{rdzen} ({i}){rozsz}"))))
+            // przy „Zastąp” i „Pomiń” plik mógł trafić tylko pod własną nazwę
+            .take(if self.kolizja == Kolizja::ZmienNazwe { usize::MAX } else { 1 })
+            .take_while(|k| std::fs::symlink_metadata(k).is_ok())
+            .filter(|k| !self.zajete.contains_key(&klucz(k)))
+    }
+
+    /// Przy wznowieniu: plik rozpakowany przed przerwaniem (ten sam rozmiar i suma) liczy się jako gotowy.
+    pub fn juz_jest(&mut self, nazwa: &str, rozmiar: u64, crc: u32) -> bool {
+        let Some(cel) = self.cel.as_ref().filter(|_| self.wznowienie.is_some() && !self.gdzie.contains_key(nazwa)) else { return false };
+        let Some(p) = sciezki::bezpieczna_sciezka(cel, nazwa) else { return false };
+        // ścieżkę przez dowiązanie odrzuci zwykły zapis
+        if p.parent().is_none_or(|f| self.utworz_folder(f).is_err()) {
+            return false;
+        }
+        let jest = self.wczesniejsze(&p).find(|k| std::fs::symlink_metadata(k).is_ok_and(|m| m.is_file() && m.len() == rozmiar) && awarie::crc(k) == Some(crc));
+        let Some(k) = jest else { return false };
+        self.zajete.insert(klucz(&k), nazwa.to_string());
+        self.gdzie.insert(nazwa.to_string(), Miejsce { cel: k, odlozony: None });
+        self.wynik.plikow += 1;
+        self.wynik.bajtow += rozmiar;
+        true
     }
 
     fn to_archiwum(&self, p: &Path) -> bool {
@@ -166,6 +206,7 @@ impl<'a> Odbior<'a> {
         if folder == cel.as_path() || self.znane.contains(folder) {
             return Ok(());
         }
+        let wznowienie = self.wznowienie.clone().unwrap_or_default();
         let wzgledna = folder.strip_prefix(cel).map_err(|_| "ścieżka poza folderem docelowym")?.to_path_buf();
         let mut p = cel.clone();
         for czlon in wzgledna.components() {
@@ -176,7 +217,7 @@ impl<'a> Odbior<'a> {
             match std::fs::symlink_metadata(&p) {
                 // zapis przez dowiązanie mógłby trafić poza folder docelowy
                 Ok(m) if m.file_type().is_symlink() => return Err("na ścieżce jest dowiązanie".into()),
-                Ok(m) if m.is_dir() => {}
+                Ok(m) if m.is_dir() => wznowienie.sprzatnij(&p),
                 Ok(_) => return Err("w miejscu folderu jest już plik".into()),
                 Err(e) if e.kind() == io::ErrorKind::NotFound => match std::fs::create_dir(&p) {
                     Ok(()) => {}
@@ -222,6 +263,8 @@ impl<'a> Odbior<'a> {
             match std::fs::symlink_metadata(&p) {
                 Err(_) => false,
                 Ok(m) => match self.kolizja {
+                    // plik sprzed przerwania rozpozna `umiesc`
+                    Kolizja::Pomin if self.wznowienie.is_some() => false,
                     Kolizja::Pomin => {
                         self.pomin(nazwa, "plik już istnieje");
                         return None;
@@ -257,7 +300,13 @@ impl<'a> Odbior<'a> {
     }
 
     /// Nadaje nazwę docelową. Zwraca miejsce, w którym plik naprawdę jest; None = pominięty.
-    fn umiesc(&mut self, nazwa: &str, tmp: &mut Tymczasowy, cel: Docelowe) -> Option<PathBuf> {
+    fn umiesc(&mut self, nazwa: &str, tmp: &mut Tymczasowy, cel: Docelowe) -> Wynik<Option<PathBuf>> {
+        if self.wznowienie.is_some() && cel.sposob != Sposob::Zastap {
+            // `Tymczasowy` usunie się sam
+            if let Some(k) = self.wczesniejsze(&cel.baza).find(|k| awarie::ta_sama_tresc(tmp.sciezka(), k)) {
+                return Ok(Some(k));
+            }
+        }
         let mut sciezka = cel.sciezka;
         loop {
             let wynik = match cel.sposob {
@@ -265,17 +314,19 @@ impl<'a> Odbior<'a> {
                 _ => tmp.przenies_na_wolne(&sciezka),
             };
             match wynik {
-                Ok(()) => return Some(sciezka),
+                Ok(()) => return Ok(Some(sciezka)),
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists && cel.sposob == Sposob::Pomin => {
                     self.pomin(nazwa, "plik już istnieje");
-                    return None;
+                    return Ok(None);
                 }
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists && cel.sposob == Sposob::NowaNazwa => {
-                    sciezka = self.wolna_nazwa(&cel.baza)?;
+                    let Some(s) = self.wolna_nazwa(&cel.baza) else { return Ok(None) };
+                    sciezka = s;
                 }
+                Err(e) if awarie::przerywa(&e.to_string()) => return Err(format!("Błąd zapisu {}: {e}", sciezki::ladna(&sciezka))),
                 Err(e) => {
                     self.pomin(nazwa, &format!("nie można zapisać: {e}"));
-                    return None;
+                    return Ok(None);
                 }
             }
         }
@@ -328,7 +379,7 @@ impl<'a> Odbior<'a> {
                 o.push(Gotowy { tmp, cel, nazwa: p.nazwa.clone() });
                 sciezka
             } else {
-                match self.umiesc(&p.nazwa, &mut tmp, cel) {
+                match self.umiesc(&p.nazwa, &mut tmp, cel)? {
                     Some(s) => s,
                     None => return Ok(()),
                 }
@@ -427,9 +478,9 @@ impl<'a> Odbior<'a> {
                 Some(None) => None,
                 Some(Some(s)) => {
                     let cel = Docelowe { sciezka: s.clone(), baza: g.cel.baza, sposob: Sposob::Zastap };
-                    self.umiesc(&g.nazwa, &mut g.tmp, cel)
+                    self.umiesc(&g.nazwa, &mut g.tmp, cel)?
                 }
-                None => self.umiesc(&g.nazwa, &mut g.tmp, g.cel),
+                None => self.umiesc(&g.nazwa, &mut g.tmp, g.cel)?,
             };
             if gdzie.is_none() {
                 self.wynik.plikow -= 1;

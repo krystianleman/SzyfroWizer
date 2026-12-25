@@ -2,6 +2,8 @@
 import { el, przycisk, dymek } from "./pomoc.js";
 import { Silnik, wywolaj } from "./most.js";
 import { okienko } from "./okienka.js";
+import { przywroc } from "./uklad.js";
+import * as Widzet from "./widzet.js";
 
 export async function oknoProgramu() {
   const tresc = el("div", { class: "d-tresc" }, el("p", {}, "Czytam ustawienia Windows…"));
@@ -33,6 +35,13 @@ export async function oknoProgramu() {
         el("div", { class: "karta-dol" }, przycisk("Włącz menu", () => wykonaj({ cmd: "menu", okno_exe, wlacz: true }, "Menu włączone")), przycisk("Wyłącz menu", () => wykonaj({ cmd: "menu", okno_exe, wlacz: false }, "Menu wyłączone")))),
       el("div", {}, el("p", { class: "etykieta" }, "Cofnij wszystko"), el("p", { class: "pomoc" }, "Usuwa wszystkie wpisy programu w Windows i przywraca poprzednie programy."),
         el("div", { class: "karta-dol" }, przycisk("Przywróć poprzednie", () => wykonaj({ cmd: "odkojarz" }, "Poprzednie ustawienia przywrócone")))),
+      el("div", {}, el("p", { class: "etykieta" }, "Widżet na pasku zadań"),
+        el("label", { class: "wybor" }, el("input", { type: "checkbox", checked: Widzet.wlaczony(), onchange: (e) => Widzet.wlacz(e.target.checked) }), el("span", {}, "Minimalizuj okno do widżetu z postępem, gdy trwają zadania")),
+        el("p", { class: "pomoc" }, "Widżet staje na wolnym miejscu paska zadań Windows. Możesz go przeciągnąć w lewo lub w prawo. Kliknięcie otwiera okno programu.")),
+      el("div", {}, el("p", { class: "etykieta" }, "Układ okna"), el("p", { class: "pomoc" }, "Sekcje Foldery, Obciążenie i Zadania przeciągniesz za ich nagłówki na lewo, na prawo albo na dół. Granice między nimi też można przesuwać."),
+        el("div", { class: "karta-dol" }, przycisk("Przywróć układ", () => { przywroc(); dymek("Układ okna przywrócony"); }))),
+      el("div", {}, el("p", { class: "etykieta" }, "Dziennik błędów"), el("p", { class: "pomoc" }, "Program zapisuje w nim każdy błąd, awarię i pominięty plik. Są tam nazwy plików, nie ma haseł ani kluczy."),
+        el("div", { class: "karta-dol" }, przycisk("Otwórz dziennik", () => wywolaj("dziennik_otworz").catch((e) => dymek(String(e)))))),
       el("p", { class: "pomoc" }, "SzyfroWizer " + (Silnik.wersja || "")));
   };
   wczytaj();

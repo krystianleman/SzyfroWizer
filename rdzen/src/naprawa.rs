@@ -260,7 +260,7 @@ pub fn napraw(we: &Path, cel: &Path, pr: &Praca) -> Wynik<Stan> {
         Ok(st)
     })();
     if wynik.is_err() {
-        let _ = std::fs::remove_file(&tmp);
+        obce::skasuj(&tmp);
     }
     wynik
 }

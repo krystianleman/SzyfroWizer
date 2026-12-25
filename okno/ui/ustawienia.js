@@ -3,7 +3,7 @@ import { el, ikona, przycisk, bajty, bajtyOdDo, czas, czasOdDo, plikow, pozycji,
 import { Silnik, wywolaj } from "./most.js";
 import { okienko, pole, poleHasla, poleSciezki, segmenty, zakladki, zapytajO, noweIdPola, FILTR_KLUCZE } from "./okienka.js";
 import { ocenHaslo } from "./haslo.js";
-import { zlec, trwa } from "./zadania.js";
+import { zlec, niedokonczone } from "./zadania.js";
 import { opcja } from "./rozpakuj.js";
 import { nowaPara, stanKlucza } from "./klucze.js";
 import { poleTerminu } from "./termin.js";
@@ -79,7 +79,7 @@ export function dolozPliki(pliki) {
   return true;
 }
 
-export async function oknoPakowania(pliki, { rodzaj = "spakuj", ustawienia = null, cel = null, plan = null, poPlanie = null } = {}) {
+export async function oknoPakowania(pliki, { rodzaj = "spakuj", ustawienia = null, cel = null, plan = null, poPlanie = null, tmp = null } = {}) {
   let wejscie = [...new Set(pliki)];
   const szyfrowanie = rodzaj === "zaszyfruj";
   const u = { ...DOMYSLNE, ...przypomnij("pakowanie", {}), ...ustawienia };
@@ -329,11 +329,29 @@ export async function oknoPakowania(pliki, { rodzaj = "spakuj", ustawienia = nul
     testPoW.p.disabled = usuwa();
     if (testPoW.p.checked !== bylo) odswiezPrognoze(200);
   }
+  // jedno ustawienie dla wszystkich zadań, więc poza profilami; automatyczna archiwizacja ma własne
+  const tmpStary = tmp ?? (plan ? { wlaczony: !!u.tmp_folder, folder: u.tmp_folder || "" } : przypomnij("tmp", { wlaczony: false, folder: "" }));
+  delete u.tmp_folder; // do profilu ani do zwykłego pakowania nie może przejść z harmonogramu
+  const OPIS_TMP = "W trakcie pakowania wolny dysk tylko czyta, a gotowe archiwum program kopiuje na miejsce i tam je sprawdza. Może pomóc, gdy pliki i archiwum leżą na tym samym dysku talerzowym, ale zysk zależy od dysków. Wskaż folder na dysku SSD z miejscem na całe archiwum.";
+  const tmpFolder = poleSciezki({ rodzaj: "folder", tytul: "Folder na plik tymczasowy" }, { value: tmpStary.folder, "aria-label": "Folder na plik tymczasowy" });
+  const tmpUwaga = el("p", { class: "pomoc", role: "status" });
+  const tmpW = zaznacz(tmpStary.wlaczony, "Twórz archiwum na innym dysku i przenieś gotowe", OPIS_TMP, () => odswiezTmp());
+  const dyskZ = (s) => s.trim().match(/^([a-z]:|\\\\[^\\]+\\[^\\]+)/i)?.[0].toLowerCase() || "";
+  function odswiezTmp() {
+    tmpFolder.el.hidden = !tmpW.p.checked;
+    const f = tmpFolder.we.value;
+    tmpUwaga.textContent = tmpW.p.checked && dyskZ(f) && dyskZ(f) === dyskZ(folder.we.value) ? "Ten folder jest na tym samym dysku co archiwum, więc niczego to nie przyspieszy. Archiwum powstanie od razu na miejscu." : "";
+    tmpUwaga.hidden = !tmpUwaga.textContent;
+  }
+  tmpFolder.we.addEventListener("input", odswiezTmp);
+  folder.we.addEventListener("input", odswiezTmp);
+  odswiezTmp();
+  const tmpEl = el("div", { class: "zakladka" }, tmpW.el, tmpFolder.el, tmpUwaga);
   const pelna = el("p", { class: "pomoc sciezka-tekst" });
   const plikiEl = el("ul", { class: "lista-plikow", "aria-label": "Pliki do spakowania" });
   const poleFormatu = pole("Format", formatEl);
   poleFormatu.hidden = szyfrowanie;
-  const zCel = el("div", { class: "zakladka" }, pole("Nazwa archiwum", nazwa), pole("Folder", folder.el), pelna, el("div", { class: "siatka" }, poleFormatu, el("div", { class: "pole" }, pole("Podział na części", czesciEl), inny)), usunEl,
+  const zCel = el("div", { class: "zakladka" }, pole("Nazwa archiwum", nazwa), pole("Folder", folder.el), pelna, el("div", { class: "siatka" }, poleFormatu, el("div", { class: "pole" }, pole("Podział na części", czesciEl), inny)), tmpEl, usunEl,
     el("div", {}, el("p", { class: "etykieta" }, "Zawartość"), plikiEl));
 
   if (plan) { testPo.hidden = usunEl.hidden = true; czesciEl.parentElement.parentElement.hidden = true; }
@@ -348,6 +366,7 @@ export async function oknoPakowania(pliki, { rodzaj = "spakuj", ustawienia = nul
     const f = folderPliku(wejscie[0]);
     const n = wejscie.length === 1 ? nazwaPliku(wejscie[0]).replace(/(?<=.)\.[^.]{1,5}$/, "") : nazwaPliku(f).replace(/[:\\]/g, "") || "Archiwum";
     folder.we.value = folder.we.value || f;
+    odswiezTmp();
     if (plan) { // stała nazwa: następne archiwum ma zastąpić poprzednie
       if (!nazwaRuszona) nazwa.value = n;
       termin.nazwij(n);
@@ -422,11 +441,13 @@ export async function oknoPakowania(pliki, { rodzaj = "spakuj", ustawienia = nul
     const bn = bladNazwy(nazwa.value.trim());
     if (bn) return zle("cel", bn, nazwa);
     if (!/^([a-z]:\\|\\\\)/i.test(folder.we.value.trim())) return zle("cel", "Wskaż folder pełną ścieżką.", folder.we);
+    const tmp_folder = tmpW.p.checked ? tmpFolder.we.value.trim() : "";
+    if (tmpW.p.checked && !/^([a-z]:\\|\\\\)/i.test(tmp_folder)) return zle("cel", "Wskaż pełną ścieżką folder na plik tymczasowy.", tmpFolder.we);
     const c = sciezkaCelu();
     // plik powstaje dopiero na końcu, więc pytanie o zastąpienie nie wykryje zadania w toku
-    if (plan) return zapiszPlan(c, zam, zostaje && !zam.haslo && !zam.haslo_klucza);
-    const wToku = () => trwa().some((z) => ["spakuj", "zaszyfruj", "napraw"].includes(z.rodzaj) && z.cmd.cel.toLowerCase() === c.toLowerCase());
-    const zajete = () => zle("cel", "Inne zadanie tworzy już to archiwum. Wybierz inną nazwę.", nazwa);
+    if (plan) return zapiszPlan(c, { ...zam, tmp_folder }, zostaje && !zam.haslo && !zam.haslo_klucza);
+    const wToku = () => niedokonczone().some((z) => ["spakuj", "zaszyfruj", "napraw"].includes(z.rodzaj) && z.cmd.cel?.toLowerCase() === c.toLowerCase());
+    const zajete = () => zle("cel", "Inne zadanie tworzy już to archiwum albo stoi przerwane. Wybierz inną nazwę lub najpierw dokończ albo anuluj tamto.", nazwa);
     if (wToku()) return zajete();
     const [jest, czesc, ...zrodla] = await wywolaj("informacje", { sciezki: [c, c + ".001", ...wejscie.slice(0, 2000)] });
     const brak = zrodla.find((z) => !z.istnieje);
@@ -449,8 +470,9 @@ export async function oknoPakowania(pliki, { rodzaj = "spakuj", ustawienia = nul
     delete uk.bez;
     if (!u.szyfr) uk.ukryj_nazwy = false;
     if (o) uk.naprawa = 0;
+    pamietaj("tmp", { wlaczony: tmpW.p.checked, folder: tmpFolder.we.value.trim() });
     if (!szyfrowanie) pamietaj("pakowanie", { ...u, szyfr: "" });
-    zlec({ rodzaj, nazwa: nazwaPliku(c), uklad: { typ: rodzaj, wejscie, u: { ...u }, cel: c }, cmd: { cmd: rodzaj, wejscie, cel: c, ...uk, ...zam, ...(usun && { po_sukcesie: "kosz" }) } });
+    zlec({ rodzaj, nazwa: nazwaPliku(c), uklad: { typ: rodzaj, wejscie, u: { ...u }, cel: c }, cmd: { cmd: rodzaj, wejscie, cel: c, ...uk, ...zam, ...(tmp_folder && { tmp_folder }), ...(usun && { po_sukcesie: "kosz" }) } });
     d.zamknij();
   }
 
@@ -488,7 +510,7 @@ export async function oknoPakowania(pliki, { rodzaj = "spakuj", ustawienia = nul
     const t = await zapytajO("Zapisz ustawienia jako profil", [pole("Nazwa profilu", n, "Hasła i klucze nie są zapisywane.")], [["Anuluj", false], ["Zapisz", true, "glowny"]]);
     const kl = n.value.trim();
     if (!t || !kl) return;
-    pamietaj("profile", { ...profile(), [kl]: { ...u } });
+    pamietaj("profile", { ...profile(), [kl]: { ...u, klucze: [], plik_klucz: "" } });
     rysujProfile(kl);
   }, "maly"));
   function zastosuj(p) {
@@ -499,7 +521,7 @@ export async function oknoPakowania(pliki, { rodzaj = "spakuj", ustawienia = nul
     const powrot = poPlanie;
     poPlanie = null;
     d.zamknij();
-    oknoPakowania(wejscie, { rodzaj, ustawienia: p, cel: c, plan: plan && { ...plan, ...termin.szkic() }, poPlanie: powrot }).then((nowe) => nowe.profil(n));
+    oknoPakowania(wejscie, { rodzaj, ustawienia: p, cel: c, plan: plan && { ...plan, ...termin.szkic() }, poPlanie: powrot, tmp: { wlaczony: tmpW.p.checked, folder: tmpFolder.we.value } }).then((nowe) => nowe.profil(n));
   }
 
   const zak = zakladki([...(plan ? [["termin", "Termin", termin.el]] : []), ...(szyfrowanie ? [] : [["kompresja", "Kompresja", zKompresja]]), ["szyfr", "Szyfrowanie", zSzyfr], ["ochrona", "Ochrona", zOchrona], ["cel", "Cel", zCel]]);
@@ -514,7 +536,7 @@ export async function oknoPakowania(pliki, { rodzaj = "spakuj", ustawienia = nul
   d.okno.addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target.matches("input:not([type=radio],[type=checkbox])")) { e.preventDefault(); wykonaj(); } });
   // po pytaniu o usunięcie lista nie może już urosnąć
   otwarteOkno = (nowe) => { if (startuje) return dymek("Dokończ najpierw otwarte okienko."); wejscie = [...new Set([...wejscie, ...nowe])]; rysujPliki(); odswiezPrognoze(300); dymek("Dodano do listy: " + pozycji(nowe.length)); };
-  if (cel) { folder.we.value = cel.folder; nazwa.value = cel.nazwa; }
+  if (cel) { folder.we.value = cel.folder; nazwa.value = cel.nazwa; odswiezTmp(); }
   rysujProfile("");
   rysujPliki();
   if (!plan) wywolaj("dyski").then((w) => { bezKosza = new Set(w.filter((x) => x.rodzaj !== "staly").map((x) => x.sciezka[0].toLowerCase())); odswiezUsuwanie(); }).catch(() => {});

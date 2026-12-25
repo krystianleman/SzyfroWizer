@@ -4,6 +4,7 @@
 //! pojawia się dopiero po sprawdzeniu rozmiaru i sumy kontrolnej. Z archiwum nigdy nie tworzymy
 //! dowiązań, a przez istniejące w folderze docelowym nie zapisujemy.
 
+mod awarie;
 mod odbior;
 mod rary;
 mod sciezki;
@@ -19,6 +20,7 @@ use std::fs::File;
 use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 
+pub use awarie::{brak_miejsca, dysk_zniknal, kod_windows, przerywa, skasuj, ta_sama_tresc, usun_zalegle, Wznowienie};
 pub use sciezki::bezpieczna_sciezka;
 
 pub type Wynik<T> = Result<T, String>;
@@ -188,12 +190,28 @@ pub fn rozpakuj(
     kolizja: Kolizja,
     krok: Krok,
 ) -> Wynik<Podsumowanie> {
+    wznow(plik, cel, wybrane, haslo, kolizja, None, krok)
+}
+
+/// Jak `rozpakuj`, ale przy wznowieniu pliki, które już są na miejscu i mają tę samą treść, zostają.
+pub fn wznow(
+    plik: &Path,
+    cel: &Path,
+    wybrane: Option<&[String]>,
+    haslo: Option<&str>,
+    kolizja: Kolizja,
+    wznowienie: Option<&Wznowienie>,
+    krok: Krok,
+) -> Wynik<Podsumowanie> {
     let format = format_pliku(plik)?;
     let cel = sciezki::dluga(cel);
     std::fs::create_dir_all(&cel)
         .map_err(|e| format!("Nie można utworzyć folderu {}: {e}", sciezki::ladna(&cel)))?;
     let mut odb = Odbior::nowy(Some(cel), wybrane, kolizja, krok);
     odb.chron(plik, format == Format::Rar);
+    if let Some(w) = wznowienie {
+        odb.wznow(w);
+    }
     przejdz(plik, format, haslo, odb)
 }
 
@@ -307,6 +325,9 @@ pub fn spakuj(
     let postep = postep.into_inner();
     if postep.anulowano {
         return Err(ANULOWANO.into());
+    }
+    if let Some(e) = postep.awaria {
+        return Err(e);
     }
     wynik?;
     if postep.plikow == 0 && !spis.pominiete.is_empty() {

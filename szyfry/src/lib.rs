@@ -315,6 +315,17 @@ impl Klucze {
         })
     }
 
+    /// Klucze warstw do wznowienia pracy. Wywołujący musi je zabezpieczyć (DPAPI).
+    pub fn zapisz(&self) -> Zeroizing<Vec<u8>> {
+        Zeroizing::new(self.warstwy.iter().flat_map(|w| w.1.iter().copied()).collect())
+    }
+    pub fn wczytaj(warstwy: &[Warstwa], b: &[u8]) -> Option<Klucze> {
+        if warstwy.is_empty() || b.len() != warstwy.len() * 64 || !warstwy.iter().all(Warstwa::poprawna) {
+            return None;
+        }
+        Some(Klucze { warstwy: warstwy.iter().zip(b.chunks_exact(64)).map(|(w, k)| (*w, Zeroizing::new(k.try_into().unwrap()))).collect() })
+    }
+
     pub fn szyfruj(&self, id: u64, mut d: Vec<u8>) -> Wynik<Vec<u8>> {
         for (w, k) in &self.warstwy {
             d = Self::warstwa(*w, k, id, d, true)?;

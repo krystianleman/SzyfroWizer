@@ -56,8 +56,7 @@ pub struct Stan {
 
 /// Plik w danych użytkownika, poza folderem programu.
 pub fn plik_danych(nazwa: &str) -> Wynik<PathBuf> {
-    let f = std::env::var_os("SZW_DANE").map(PathBuf::from).or_else(|| std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("SzyfroWizer")));
-    Ok(f.ok_or("Windows nie podał folderu danych użytkownika")?.join(nazwa))
+    Ok(dziennik::folder().ok_or("Windows nie podał folderu danych użytkownika")?.join(nazwa))
 }
 fn plik() -> Wynik<PathBuf> {
     plik_danych("klucze_komputera.json")

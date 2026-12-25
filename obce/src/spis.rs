@@ -52,6 +52,7 @@ pub fn zbierz(wejscie: &[(PathBuf, String)], cel: &Path) -> Wynik<Spis> {
         let meta = match meta {
             Ok(m) => m,
             Err(e) if wskazany => return Err(format!("Nie można odczytać {}: {e}", sciezki::ladna(&dysk))),
+            Err(e) if !dostepny(&dysk) => return Err(format!("Dysk ze źródłami jest niedostępny: {e}")),
             Err(e) => {
                 spis.pominiete.push(format!("{nazwa} (nie można odczytać: {e})"));
                 continue;
@@ -85,6 +86,7 @@ pub fn zbierz(wejscie: &[(PathBuf, String)], cel: &Path) -> Wynik<Spis> {
             let wpisy: io::Result<Vec<_>> = std::fs::read_dir(&dysk).and_then(|d| d.collect());
             let mut wpisy = match wpisy {
                 Ok(w) => w,
+                Err(e) if !dostepny(&dysk) => return Err(format!("Dysk ze źródłami jest niedostępny: {e}")),
                 Err(e) => {
                     spis.pominiete.push(format!("{nazwa} (nie można odczytać folderu: {e})"));
                     continue;
@@ -111,11 +113,13 @@ pub struct Postep<'a> {
     pub bajtow: u64,
     pub plikow: u64,
     pub anulowano: bool,
+    /// zniknął dysk ze źródłami: archiwum byłoby niepełne
+    pub awaria: Option<String>,
 }
 
 impl<'a> Postep<'a> {
     pub fn nowy(krok: Krok<'a>) -> Self {
-        Postep { krok, bajtow: 0, plikow: 0, anulowano: false }
+        Postep { krok, bajtow: 0, plikow: 0, anulowano: false, awaria: None }
     }
 
     fn dodaj(&mut self, n: u64, nazwa: &str) -> io::Result<()> {
@@ -128,6 +132,11 @@ impl<'a> Postep<'a> {
         }
         Ok(())
     }
+}
+
+/// Po odłączeniu dysku pliki dają „nie można odnaleźć ścieżki”, więc rozstrzyga jego katalog główny.
+fn dostepny(p: &Path) -> bool {
+    p.ancestors().last().is_none_or(|k| std::fs::metadata(k).is_ok())
 }
 
 /// Plik czytany do archiwum. Czyta dużymi porcjami, bo biblioteki proszą po 4 KB.
@@ -146,7 +155,11 @@ impl<'p, 'a> Czytacz<'p, 'a> {
         match File::open(&p.dysk) {
             Ok(plik) => Some(Czytacz { plik, nazwa: p.nazwa.clone(), bufor: Vec::new(), poz: 0, postep, koniec: false }),
             Err(e) => {
-                pominiete.push(format!("{} (nie można otworzyć: {e})", p.nazwa));
+                let t = format!("{} (nie można otworzyć: {e})", p.nazwa);
+                if crate::dysk_zniknal(&t) || !dostepny(&p.dysk) {
+                    postep.borrow_mut().awaria.get_or_insert(t.clone());
+                }
+                pominiete.push(t);
                 None
             }
         }

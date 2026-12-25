@@ -4,7 +4,26 @@ const T = window.__TAURI__;
 const tyl = T ? null : await import("./atrapa.js");
 
 export const wTauri = !!T;
-export const wywolaj = T ? T.core.invoke : tyl.wywolaj;
+const polecenie = T ? T.core.invoke : tyl.wywolaj;
+export async function wywolaj(nazwa, dane) {
+  try {
+    return await polecenie(nazwa, dane);
+  } catch (e) {
+    if (nazwa !== "dziennik_wpis") doDziennika(`polecenie ${nazwa}`, e);
+    throw e;
+  }
+}
+let wpisy = 0;
+/** Błędy interfejsu trafiają do dziennika programu. Bez treści, na której potknął się JSON: mogłaby w niej być część hasła. */
+function doDziennika(gdzie, e) {
+  if (++wpisy > 100) return;
+  const tresc = e instanceof SyntaxError ? "SyntaxError" : String(e?.message ?? e?.tekst ?? e).slice(0, 500);
+  const slad = e instanceof Error && !(e instanceof SyntaxError) ? "\n" + String(e.stack || "").split("\n").slice(0, 6).join("\n") : "";
+  polecenie("dziennik_wpis", { tekst: `okno, ${gdzie}: ${tresc}${slad}` }).catch(() => {});
+}
+addEventListener("error", (z) => doDziennika(`${String(z.filename || "").split("/").pop()}:${z.lineno}`, z.error || z.message));
+// odrzucone zapytania do silnika ({tekst}) silnik zapisał już sam
+addEventListener("unhandledrejection", (z) => z.reason?.tekst || doDziennika("obietnica", z.reason));
 export const sluchaj = T ? (nazwa, f) => T.event.listen(nazwa, (z) => f(z.payload)) : tyl.sluchaj;
 export const naUpuszczenie = T ? (f) => T.webview.getCurrentWebview().onDragDropEvent((z) => f(z.payload)) : tyl.naUpuszczenie;
 

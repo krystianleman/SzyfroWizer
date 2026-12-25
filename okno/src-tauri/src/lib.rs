@@ -4,13 +4,14 @@ pub mod akcje;
 pub mod pliki;
 pub mod silnik;
 pub mod widocznosc;
+pub mod widzet;
 
 use akcje::Akcja;
 use pliki::Wynik;
 use serde::{Deserialize, Serialize};
 use silnik::{Silnik, Zdarzenie};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::ipc::{Channel, InvokeResponseBody};
@@ -28,6 +29,11 @@ struct Program {
     /// Moment ostatniej próby zamknięcia (ms od startu), gdyby interfejs nie odpowiadał.
     zamykanie: AtomicU64,
     start: std::time::Instant,
+    /// Start razem z Windows, żeby dokończyć przerwane zadania: okno nie wyskakuje na wierzch.
+    cicho: AtomicBool,
+    widzet: AtomicBool,
+    /// zadania w toku; bez nich minimalizacja jest zwykła
+    czynne: AtomicBool,
 }
 
 fn zamek<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -193,9 +199,121 @@ fn pobierz_akcje(p: State<Program>) -> Vec<Akcja> {
 }
 
 #[tauri::command]
-fn pokaz_okno(okno: WebviewWindow) {
+fn pokaz_okno(okno: WebviewWindow, p: State<Program>) {
+    if p.cicho.swap(false, Ordering::Relaxed) {
+        pokaz_zwiniete(&okno);
+        dopasuj_widzet(okno.app_handle());
+        // strona nie słuchała jeszcze, gdy poszła pierwsza wiadomość o widoczności
+        let _ = okno.emit("widocznosc", false);
+        return;
+    }
     let _ = okno.show();
     let _ = okno.set_focus();
+}
+
+// ---------- widżet na pasku zadań ----------
+
+/// Zwinięte, ale z przyciskiem na pasku. Kolejność jest ważna: samo `minimize` ukrytego okna nie daje przycisku.
+fn pokaz_zwiniete(o: &WebviewWindow) {
+    let _ = o.minimize();
+    let _ = o.show();
+}
+fn przywroc_okno(app: &AppHandle) {
+    if let Some(p) = app.try_state::<Program>() {
+        // użytkownik sam otworzył okno, więc cichy start już go nie zwinie
+        p.cicho.store(false, Ordering::Relaxed);
+    }
+    widzet::pokaz(false);
+    if let Some(o) = app.get_webview_window(OKNO) {
+        let _ = o.show();
+        let _ = o.unminimize();
+        let _ = o.set_focus();
+    }
+}
+/// Widżet zastępuje zminimalizowane okno, dopóki trwają zadania; po ich końcu zostaje z wynikiem, aż ktoś go kliknie.
+fn dopasuj_widzet(app: &AppHandle) {
+    let (Some(p), Some(o)) = (app.try_state::<Program>(), app.get_webview_window(OKNO)) else { return };
+    let male = o.is_minimized().unwrap_or(false);
+    widzet::pokaz(male && p.widzet.load(Ordering::Relaxed) && (widzet::widoczny() || p.czynne.load(Ordering::Relaxed)));
+}
+fn zdarzenie_widzetu(app: &AppHandle, z: widzet::Zdarzenie) {
+    match z {
+        // przycisk na pasku znika dopiero wtedy, gdy widżet naprawdę jest na ekranie
+        widzet::Zdarzenie::Pokazany => {
+            // sprawdzenie i schowanie razem, w wątku okna: inaczej mogłoby zniknąć okno przed chwilą przywrócone
+            let app2 = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                let Some(o) = app2.get_webview_window(OKNO).filter(|o| widzet::widoczny() && o.is_minimized().unwrap_or(false)) else { return };
+                let _ = o.hide();
+                if let Ok(h) = o.hwnd() {
+                    // okno pokazane przez `przywolaj_okno` Tauri uważa za ukryte i samo by go nie schowało
+                    // SAFETY: własne okno, wywołanie w jego wątku
+                    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow(h.0 as _, windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE) };
+                }
+            });
+        }
+        widzet::Zdarzenie::Klik => przywroc_okno(app),
+        widzet::Zdarzenie::Miejsce(x) => {
+            let _ = app.emit("widzet_miejsce", x);
+        }
+        widzet::Zdarzenie::Wylacz => {
+            app.state::<Program>().widzet.store(false, Ordering::Relaxed);
+            widzet::pokaz(false);
+            let _ = app.emit("widzet_wylaczony", ());
+            // okno wraca jako zwykły przycisk na pasku
+            if let Some(o) = app.get_webview_window(OKNO) {
+                let _ = o.show();
+            }
+        }
+    }
+}
+
+#[tauri::command]
+fn widzet_ustaw(app: AppHandle, p: State<Program>, wlaczony: bool, x: Option<f32>) {
+    p.widzet.store(wlaczony, Ordering::Relaxed);
+    widzet::wskaz_miejsce(x);
+    dopasuj_widzet(&app);
+}
+#[tauri::command]
+fn widzet_stan(app: AppHandle, p: State<Program>, paski: Vec<widzet::Pasek>, czynne: bool) {
+    p.czynne.store(czynne, Ordering::Relaxed);
+    widzet::ustaw(paski);
+    if czynne && !widzet::widoczny() {
+        dopasuj_widzet(&app);
+    }
+}
+/// Ważna wiadomość przy schowanym oknie: pokazuje je na wierzchu, ale nie zabiera klawiatury.
+#[tauri::command]
+fn przywolaj_okno(okno: WebviewWindow) {
+    let Ok(h) = okno.hwnd() else { return };
+    if okno.is_visible().unwrap_or(false) && !okno.is_minimized().unwrap_or(false) {
+        return;
+    }
+    widzet::pokaz(false);
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    // SAFETY: własne okno, wywołanie w jego wątku
+    unsafe {
+        ShowWindow(h.0 as _, SW_SHOWNOACTIVATE);
+        for po in [HWND_TOPMOST, HWND_NOTOPMOST] {
+            SetWindowPos(h.0 as _, po, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+    }
+}
+
+/// Błąd interfejsu dla dziennika. Treść przygotowuje interfejs, bez haseł.
+#[tauri::command(async)]
+fn dziennik_wpis(tekst: String) {
+    dziennik::wpis("BŁĄD", &tekst);
+}
+
+/// Otwiera dziennik błędów w Notatniku; pusty dziennik powstaje, żeby było co otworzyć.
+#[tauri::command]
+fn dziennik_otworz() -> Wynik<()> {
+    let p = dziennik::plik().ok_or("Windows nie podał folderu danych użytkownika.")?;
+    if !p.exists() {
+        dziennik::wpis("INFO", "dziennik jest pusty: nie było żadnych błędów");
+    }
+    pliki::otworz(&p.to_string_lossy())
 }
 
 /// Ile zadań trwa: od tego zależy pytanie przy zamykaniu okna.
@@ -234,6 +352,7 @@ fn przy_zamykaniu(app: &AppHandle) -> bool {
 }
 
 fn komunikat_startu(blad: &str) {
+    dziennik::wpis("BŁĄD", &format!("nie udało się otworzyć okna: {blad}"));
     rfd::MessageDialog::new()
         .set_level(rfd::MessageLevel::Error)
         .set_title("SzyfroWizer")
@@ -254,6 +373,9 @@ fn numer_w_tytule_okna() {
 }
 
 pub fn uruchom() {
+    let kontekst = tauri::generate_context!();
+    dziennik::start("okno", tytul(&kontekst.package_info().version.to_string()).trim_start_matches("SzyfroWizer "), |_| false);
+    let cicho = std::env::args().any(|a| a == "--wznow");
     let folder_programu = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_default();
     let kanal: Kanal = Arc::default();
     let kanal2 = kanal.clone();
@@ -262,7 +384,13 @@ pub fn uruchom() {
         Arc::new(move |z| {
             let tekst = match z {
                 Zdarzenie::Wiersz(w) => w,
-                Zdarzenie::Koniec { kod, szczegoly } => serde_json::json!({"typ": "silnik_koniec", "kod": kod, "szczegoly": szczegoly}).to_string(),
+                Zdarzenie::Koniec { kod, szczegoly } => {
+                    if kod != Some(0) {
+                        // ujemne kody Windows czyta się szesnastkowo: 0xC0000005 to błędny dostęp do pamięci
+                        dziennik::wpis("AWARIA", &format!("silnik przestał działać, kod {}\n{szczegoly}", kod.map_or("nieznany".into(), |k| format!("{k} (0x{:08X})", k as u32))));
+                    }
+                    serde_json::json!({"typ": "silnik_koniec", "kod": kod, "szczegoly": szczegoly}).to_string()
+                }
             };
             let k = zamek(&kanal2).clone();
             if let Some(k) = k {
@@ -274,11 +402,7 @@ pub fn uruchom() {
     let wynik = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, argumenty, folder| {
             zapisz_akcje(app, argumenty.get(1..).unwrap_or(&[]), Path::new(&folder));
-            if let Some(o) = app.get_webview_window(OKNO) {
-                let _ = o.unminimize();
-                let _ = o.show();
-                let _ = o.set_focus();
-            }
+            przywroc_okno(app);
         }))
         .manage(Program {
             silnik,
@@ -287,8 +411,13 @@ pub fn uruchom() {
             zadania: AtomicU32::new(0),
             zamykanie: AtomicU64::new(0),
             start: std::time::Instant::now(),
+            cicho: AtomicBool::new(cicho),
+            widzet: AtomicBool::new(false),
+            czynne: AtomicBool::new(false),
         })
         .setup(move |app| {
+            let a = app.handle().clone();
+            widzet::przygotuj(move |z| zdarzenie_widzetu(&a, z));
             let argumenty: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
             zapisz_akcje(app.handle(), &argumenty, &std::env::current_dir().unwrap_or_default());
 
@@ -316,8 +445,12 @@ pub fn uruchom() {
             let okno2 = okno.clone();
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_secs(4));
-                if !okno2.is_visible().unwrap_or(true) {
-                    let _ = okno2.show();
+                if !okno2.is_visible().unwrap_or(true) && !widzet::widoczny() {
+                    if okno2.state::<Program>().cicho.load(Ordering::Relaxed) {
+                        pokaz_zwiniete(&okno2);
+                    } else {
+                        let _ = okno2.show();
+                    }
                 }
             });
 
@@ -337,6 +470,9 @@ pub fn uruchom() {
             Ok(())
         })
         .on_window_event(|okno, z| {
+            if let WindowEvent::Resized(_) = z {
+                dopasuj_widzet(okno.app_handle());
+            }
             if let WindowEvent::CloseRequested { api, .. } = z {
                 if !przy_zamykaniu(okno.app_handle()) {
                     api.prevent_close();
@@ -345,9 +481,10 @@ pub fn uruchom() {
         })
         .invoke_handler(tauri::generate_handler![
             silnik_polacz, silnik_uruchom, silnik_wyslij, dyski, miejsca, folder, szukaj, przerwij_szukanie, informacje,
-            wolna_nazwa, pokaz_w_folderze, otworz, wybierz, przeciagnij, pobierz_akcje, pokaz_okno, ile_zadan, zamknij, sciezka_programu
+            wolna_nazwa, pokaz_w_folderze, otworz, wybierz, przeciagnij, pobierz_akcje, pokaz_okno, ile_zadan, zamknij, sciezka_programu, dziennik_wpis, dziennik_otworz,
+            widzet_ustaw, widzet_stan, przywolaj_okno
         ])
-        .run(tauri::generate_context!());
+        .run(kontekst);
     if let Err(e) = wynik {
         komunikat_startu(&e.to_string());
     }

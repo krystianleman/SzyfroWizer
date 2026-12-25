@@ -1,17 +1,27 @@
 //! Tworzenie archiwum: skanowanie → rozbiór i duplikaty → bloki (kompresja, szyfr) → indeks → naprawa → test.
+use crate::dysk::Glowica;
 use crate::format::*;
 use crate::silniki::{self, klasa, Klasa, Ustawienia};
+use crate::wznow::{self, Fragment, Odczyt, Znane};
 use crate::{blad, io, wnetrze, Praca, Wynik, ANULOWANO};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fs::File;
 use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::*};
-use std::sync::{mpsc, Mutex};
+use std::sync::{mpsc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 use szyfry::{Klucze, Krypto};
 
 const MB: usize = 1 << 20;
 pub(crate) const PARTIA: usize = 64 * MB;
+/// Co tyle gotowe bloki trafiają do dziennika postępu.
+const UTRWALAJ: Duration = Duration::from_secs(5);
+/// Archiwum złożone po wznowieniu nie przeszło testu: trzeba zacząć od początku.
+pub const ZLY_POSTEP: &str = "postęp sprzed przerwania jest uszkodzony";
+pub const KOPIOWANIE: &str = "Kopiowanie na dysk docelowy";
+/// Początek błędu, po którym wynik jest do wyrzucenia.
+const ZLY_TEST: &str = "archiwum nie przeszło testu odczytu";
 const CDC: (usize, usize, usize) = (16 << 10, 64 << 10, 256 << 10);
 
 pub struct Opcje {
@@ -28,14 +38,36 @@ pub struct Opcje {
     pub watki: usize,
     pub test_po: bool,
     pub czesci_mb: u64,
+    /// dziennik postępu; None = przerwane zadanie zaczyna się od początku
+    pub dziennik: Option<wznow::Ustawienie>,
+    /// gdzie powstaje archiwum bez dziennika; None = obok celu
+    pub tmp: Option<PathBuf>,
+    /// co leżało pod nazwą docelową, gdy użytkownik zlecał zadanie; None = nie sprawdzać
+    pub cel_byl: Option<StanCelu>,
+}
+/// Czy plik jest, jego rozmiar i czas zmiany.
+pub type StanCelu = (bool, u64, u64);
+pub fn stan_celu(p: &Path) -> StanCelu {
+    std::fs::metadata(p).map_or((false, 0, 0), |m| (true, m.len(), m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as u64)))
+}
+/// Zadanie mogło stać wiele dni. Jeśli pod nazwą docelową pojawiło się w tym czasie coś innego, archiwum dostaje wolną nazwę.
+pub fn wolny_cel(cel: &Path, byl: Option<StanCelu>) -> PathBuf {
+    let jest = stan_celu(cel);
+    if !jest.0 || byl.is_none_or(|b| b == jest) {
+        return cel.to_path_buf();
+    }
+    let r = cel.file_stem().unwrap_or_default().to_string_lossy();
+    let e = cel.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    (2u32..).map(|i| cel.with_file_name(format!("{r} ({i}){e}"))).find(|p| std::fs::symlink_metadata(p).is_err()).unwrap()
 }
 impl Default for Opcje {
     fn default() -> Self {
-        Opcje { poziom: 6, duplikaty: true, wnetrze: true, filtry: true, naprawa: 3, krypto: None, ukryj_nazwy: true, slownik_mb: 0, watki: 0, test_po: true, czesci_mb: 0 }
+        Opcje { poziom: 6, duplikaty: true, wnetrze: true, filtry: true, naprawa: 3, krypto: None, ukryj_nazwy: true, slownik_mb: 0, watki: 0, test_po: true, czesci_mb: 0, dziennik: None, tmp: None, cel_byl: None }
     }
 }
 
-#[derive(Default, Debug, serde::Serialize)]
+#[derive(Default, Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Podsumowanie {
     pub plik: String,
     pub plikow: u64,
@@ -46,6 +78,10 @@ pub struct Podsumowanie {
     pub sekundy: f64,
     pub test: String,
     pub pominiete: Vec<String>,
+    /// bajty wejścia wzięte z bloków gotowych przed przerwaniem
+    pub wznowione: u64,
+    /// źródła zmieniły się od chwili, gdy powstała zawartość archiwum
+    pub inne_zrodla: bool,
 }
 
 pub struct Wejscie {
@@ -79,6 +115,7 @@ pub fn zbierz(wejscie: &[PathBuf], bez: &[PathBuf]) -> Wynik<(Vec<Wejscie>, Vec<
             }
             let m = match std::fs::symlink_metadata(&p) {
                 Ok(m) => m,
+                Err(e) if !crate::dysk::dostepny(&p) => return Err(crate::dysk::oznacz(io("nie mogę odczytać", &p, e), &[p])),
                 Err(e) => {
                     pom.push(format!("{}: {e}", p.display()));
                     continue;
@@ -91,11 +128,20 @@ pub fn zbierz(wejscie: &[PathBuf], bez: &[PathBuf]) -> Wynik<(Vec<Wejscie>, Vec<
             if m.is_dir() {
                 match std::fs::read_dir(&p) {
                     Ok(r) => {
-                        for e in r.flatten() {
+                        for e in r {
+                            let e = match e {
+                                Ok(e) => e,
+                                Err(e) if obce::dysk_zniknal(&e.to_string()) => return Err(io("nie mogę odczytać", &p, e)),
+                                Err(e) => {
+                                    pom.push(format!("{}: {e}", p.display()));
+                                    break;
+                                }
+                            };
                             let n = e.file_name().to_string_lossy().into_owned();
                             stos.push((e.path(), if nazwa.is_empty() { n } else { format!("{nazwa}/{n}") }));
                         }
                     }
+                    Err(e) if !crate::dysk::dostepny(&p) => return Err(crate::dysk::oznacz(io("nie mogę odczytać", &p, e), &[p])),
                     Err(e) => pom.push(format!("{}: {e}", p.display())),
                 }
                 if nazwa.is_empty() {
@@ -135,10 +181,58 @@ pub fn tymczasowy(cel: &Path) -> PathBuf {
     cel.with_file_name(n)
 }
 
+/// Gdy archiwum powstaje w innym folderze niż docelowy (na szybszym dysku), gotowe trafia najpierw do tego pliku.
+fn kopia_przy_celu(tmp: &Path, cel: &Path) -> Option<PathBuf> {
+    (tmp.parent() != cel.parent()).then(|| cel.with_file_name(tmp.file_name().unwrap_or_default()))
+}
+/// Usuwa pliki robocze zadania, które nie będzie wznawiane.
+pub fn usun_robocze(tmp: &Path, cel: &Path) {
+    wznow::usun(tmp);
+    if let Some(k) = kopia_przy_celu(tmp, cel) {
+        obce::skasuj(&k);
+    }
+}
+
+/// Kopiuje gotowe archiwum na dysk docelowy i pod nazwę tymczasową obok celu; zwraca tę nazwę, a gdy `tmp` już tam leży, jego samego.
+/// `dz`: dziennik i ile bajtów utrwalono przed przerwaniem.
+pub fn przenies_do_celu(tmp: &Path, cel: &Path, dz: Option<(&wznow::Zapis, u64)>, pr: &Praca) -> Wynik<PathBuf> {
+    let Some(k) = kopia_przy_celu(tmp, cel) else { return Ok(tmp.to_path_buf()) };
+    let (czyt, pisz) = (|e| io("błąd odczytu", tmp, e), |e| io("błąd zapisu", &k, e));
+    let mut z = File::open(tmp).map_err(czyt)?;
+    let razem = z.metadata().map_err(czyt)?.len();
+    let mut c = File::options().create(true).truncate(false).write(true).open(&k).map_err(|e| io("nie mogę utworzyć", &k, e))?;
+    let mut poz = dz.map_or(0, |d| d.1).min(c.metadata().map_err(pisz)?.len()).min(razem);
+    c.set_len(poz).and_then(|_| c.seek(SeekFrom::End(0))).map_err(pisz)?;
+    z.seek(SeekFrom::Start(poz)).map_err(czyt)?;
+    pr.postep.etap_od(KOPIOWANIE, razem, poz);
+    let mut b = vec![0; 8 * MB];
+    let (mut ostatnio, mut odstep) = (Instant::now(), UTRWALAJ);
+    while poz < razem {
+        pr.dalej()?;
+        let n = pr.postep.mierz(&pr.postep.czas_dysku, || z.read(&mut b)).map_err(czyt)?;
+        if n == 0 {
+            return blad(format!("plik tymczasowy „{}” jest niepełny", tmp.display()));
+        }
+        pr.postep.mierz(&pr.postep.czas_dysku, || c.write_all(&b[..n])).map_err(pisz)?;
+        poz += n as u64;
+        pr.postep.dodaj(n as u64);
+        if let Some((d, _)) = dz.filter(|_| ostatnio.elapsed() >= odstep) {
+            let t = Instant::now();
+            c.sync_data().map_err(pisz)?;
+            d.kopia(poz)?;
+            odstep = UTRWALAJ.max(t.elapsed() * 10);
+            ostatnio = Instant::now();
+        }
+    }
+    c.sync_all().map_err(pisz)?;
+    Ok(k)
+}
+
 struct Zadanie {
     nr: u32,
     klasa: Klasa,
     dane: Vec<u8>,
+    fragmenty: Vec<Fragment>,
 }
 
 /// Bieżący blok i spis już zapisanych fragmentów.
@@ -147,9 +241,17 @@ struct Skladacz<'a> {
     klasa: Klasa,
     nr: u32,
     u: Ustawienia,
-    /// skrót fragmentu -> blok, przesunięcie, długość
-    znane: HashMap<[u8; 32], (u32, u64, u64)>,
+    znane: Znane,
+    /// zapamiętywać fragmenty, żeby powtórek nie pakować drugi raz
+    powtorki: bool,
     duplikaty: u64,
+    /// bajty z bloków gotowych przed przerwaniem; ich numery są mniejsze od `stare`
+    wznowione: u64,
+    stare: u32,
+    /// fragmenty bieżącego bloku i numery, których wolno użyć
+    fragmenty: Vec<Fragment>,
+    limit: u32,
+    dz: Option<&'a wznow::Zapis>,
     tx: mpsc::SyncSender<Zadanie>,
     awaria: &'a Mutex<Option<String>>,
 }
@@ -160,8 +262,11 @@ impl Skladacz<'_> {
             return Err(e);
         }
         if !self.blok.is_empty() {
-            let dane = std::mem::take(&mut self.blok);
-            self.tx.send(Zadanie { nr: self.nr, klasa: self.klasa, dane }).map_err(|_| "błąd wątku kompresji")?;
+            if let Some(d) = self.dz.filter(|_| self.nr >= self.limit) {
+                self.limit = d.rezerwuj(self.nr)?;
+            }
+            let (dane, fragmenty) = (std::mem::take(&mut self.blok), std::mem::take(&mut self.fragmenty));
+            self.tx.send(Zadanie { nr: self.nr, klasa: self.klasa, dane, fragmenty }).map_err(|_| "błąd wątku kompresji")?;
             self.nr += 1;
         }
         Ok(())
@@ -183,7 +288,7 @@ impl Skladacz<'_> {
             _ => z.push(x),
         };
         if let Some(&x) = skrot.as_ref().and_then(|s| self.znane.get(s)) {
-            self.duplikaty += x.2;
+            *(if x.0 < self.stare { &mut self.wznowione } else { &mut self.duplikaty }) += x.2;
             dopisz(x);
             return Ok(());
         }
@@ -193,13 +298,29 @@ impl Skladacz<'_> {
         let x = (self.nr, self.blok.len() as u64, d.len() as u64);
         self.blok.extend_from_slice(d);
         if let Some(s) = skrot {
-            self.znane.insert(s, x);
+            if self.dz.is_some() {
+                self.fragmenty.push((s, x.1 as u32, x.2 as u32));
+            }
+            if self.powtorki {
+                self.znane.insert(s, x);
+            }
         }
         dopisz(x);
         Ok(())
     }
+    /// Bajty, których nie trzeba było pakować.
+    fn oszczedzone(&self) -> u64 {
+        self.duplikaty + self.wznowione
+    }
 }
 
+/// Bez szukania powtórek skróty służą tylko dziennikowi postępu.
+fn fragmenty_ze_skrotem(d: &[u8], duplikaty: bool, dziennik: bool) -> Vec<(usize, Option<[u8; 32]>)> {
+    if duplikaty || !dziennik {
+        return fragmenty(d, duplikaty);
+    }
+    d.chunks(CDC.2).map(|c| (c.len(), Some(*blake3::hash(c).as_bytes()))).collect()
+}
 pub(crate) fn fragmenty(d: &[u8], duplikaty: bool) -> Vec<(usize, Option<[u8; 32]>)> {
     if !duplikaty {
         return d.chunks(CDC.2).map(|c| (c.len(), None)).collect();
@@ -236,37 +357,108 @@ pub fn dobierz(poziom: u8, slownik_mb: usize, razem: u64, watki: usize) -> Ustaw
     Ustawienia { blok: u.blok, ram: m.ram + 2 * n as u64, ram_odczyt: m.ram_odczyt, ..u }
 }
 
-pub fn pakuj(wejscie: &[PathBuf], cel: &Path, op: Opcje, pr: &Praca) -> Wynik<Podsumowanie> {
-    let t0 = std::time::Instant::now();
+pub fn pakuj(wejscie: &[PathBuf], cel: &Path, mut op: Opcje, pr: &Praca) -> Wynik<Podsumowanie> {
+    let t0 = Instant::now();
     let cel = std::path::absolute(cel).map_err(|e| io("nieprawidłowa ścieżka", cel, e))?;
-    if let Some(f) = cel.parent() {
-        std::fs::create_dir_all(f).map_err(|e| io("nie mogę utworzyć folderu", f, e))?;
-    }
-    pr.postep.etap("Skanowanie", 0);
-    let tmp = tymczasowy(&cel);
-    let (mut pliki, pominiete) = zbierz(wejscie, &[cel.clone(), tmp.clone()])?;
-    if pliki.is_empty() {
-        return blad("nie ma czego pakować");
-    }
-    ustaw_kolejnosc(&mut pliki);
-    let wynik = zapisz_archiwum(&tmp, &pliki, pominiete, op, pr, &cel);
-    if wynik.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    let mut w = wynik?;
+    let dz = op.dziennik.take();
+    let wznawialne = dz.is_some();
+    let tmp = dz.as_ref().map_or_else(|| op.tmp.take().unwrap_or_else(|| tymczasowy(&cel)), |d| d.tmp.clone());
+    let wynik = pakuj_do(wejscie, &cel, &tmp, op, dz, pr);
+    let mut w = wynik.map_err(|e| {
+        let e = crate::dysk::oznacz(e, &wejscie.iter().chain([&cel, &tmp]).cloned().collect::<Vec<_>>());
+        // z dziennikiem postęp zostaje do wznowienia; anulowanie i zły wynik kasują wszystko
+        let anulowane = pr.st.anulowane() && !pr.st.zawieszone();
+        if !wznawialne || anulowane || e.starts_with(ZLY_POSTEP) || e.starts_with(ZLY_TEST) || !wznow::sciezka(&tmp).exists() && !obce::przerywa(&e) {
+            if wznawialne {
+                usun_czesci(&tmp, &cel, false);
+            }
+            usun_robocze(&tmp, &cel);
+        }
+        e
+    })?;
     w.sekundy = t0.elapsed().as_secs_f64();
     Ok(w)
 }
 
-fn zapisz_archiwum(tmp: &Path, pliki: &[Wejscie], mut pominiete: Vec<String>, op: Opcje, pr: &Praca, cel: &Path) -> Wynik<Podsumowanie> {
+/// Gotowe archiwum zapisane tuż przed przerwaniem: gdzie leży, a gdy go nie ma, None.
+fn juz_gotowe(o: &Odczyt, p: &Podsumowanie, cel: &Path, tmp: &Path, byl: Option<StanCelu>) -> Wynik<Option<String>> {
+    let zapisany = Path::new(&p.plik);
+    let to_ono = |c: &Path| Archiwum::otworz(c).is_ok_and(|a| a.nag.id == o.id);
+    if zapisany == nazwa_czesci(cel, 1) {
+        return Ok(to_ono(zapisany).then(|| p.plik.clone()));
+    }
+    let kopia = kopia_przy_celu(tmp, cel);
+    let gotowy = kopia.as_deref().unwrap_or(tmp);
+    if gotowy.is_file() {
+        let c = wolny_cel(cel, byl);
+        std::fs::rename(gotowy, &c).map_err(|e| io("nie mogę zapisać", &c, e))?;
+        return Ok(Some(c.display().to_string()));
+    }
+    Ok(to_ono(zapisany).then(|| p.plik.clone()))
+}
+
+fn pakuj_do(wejscie: &[PathBuf], cel: &Path, tmp: &Path, mut op: Opcje, dz: Option<wznow::Ustawienie>, pr: &Praca) -> Wynik<Podsumowanie> {
+    if let Some(f) = cel.parent() {
+        std::fs::create_dir_all(f).map_err(|e| io("nie mogę utworzyć folderu", f, e))?;
+    }
+    pr.postep.etap("Skanowanie", 0);
+    let bez = [cel.to_path_buf(), tmp.to_path_buf(), wznow::sciezka(tmp), kopia_przy_celu(tmp, cel).unwrap_or_default()];
+    let (chron, mut stary) = dz.map_or((None, None), |d| (Some(d.chron), d.stary));
+    if let Some((o, p)) = stary.as_ref().and_then(|o| Some((o, o.koniec.as_ref()?))) {
+        if let Some(plik) = juz_gotowe(o, p, cel, tmp, op.cel_byl)? {
+            let _ = std::fs::remove_file(tmp);
+            let inne_zrodla = !zbierz(wejscie, &bez).is_ok_and(|w| o.zgodne(&w.0));
+            return Ok(Podsumowanie { plik, inne_zrodla, wznowione: p.przed, ..p.clone() });
+        }
+        return blad(ZLY_POSTEP);
+    }
+    if let Some((nag, mut pod, z)) = stary.as_mut().and_then(|o| o.domkniecie.take()) {
+        let o = stary.as_mut().unwrap();
+        // zawartość archiwum jest już ustalona; źródła mogły się od tamtej pory zmienić albo zniknąć
+        pod.inne_zrodla = !zbierz(wejscie, &bez).is_ok_and(|w| o.zgodne(&w.0));
+        pod.wznowione = pod.przed;
+        let klucze = o.krypto.take().map(|k| k.1);
+        let zap = wznow::Zapis::dalej(tmp, chron.unwrap(), o)?;
+        op.test_po = true;
+        return domknij(tmp, cel, &nag, o.start, &z, pod, &op, klucze.as_ref(), Some((&zap, Some((o.podzial, o.kopia)))), pr);
+    }
+    let (mut pliki, pominiete) = zbierz(wejscie, &bez)?;
+    if pliki.is_empty() {
+        return blad("nie ma czego pakować");
+    }
+    ustaw_kolejnosc(&mut pliki);
+    if stary.is_none() && chron.is_some() {
+        // zadanie zabite, zanim powstał dziennik
+        wznow::usun(tmp);
+    }
+    zapisz_archiwum(tmp, &pliki, pominiete, op, chron, stary.map(|o| *o), pr, cel)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn zapisz_archiwum(tmp: &Path, pliki: &[Wejscie], mut pominiete: Vec<String>, mut op: Opcje, chron: Option<wznow::Ochrona>, mut stary: Option<Odczyt>, pr: &Praca, cel: &Path) -> Wynik<Podsumowanie> {
     let razem: u64 = pliki.iter().map(|p| p.rozm).sum();
+    // pliki, których wszystkie bloki powstały przed przerwaniem, nie są nawet czytane
+    let mut spis: Vec<Plik> = Vec::with_capacity(pliki.len());
+    let mut reszta: Vec<&Wejscie> = Vec::with_capacity(pliki.len());
+    for p in pliki {
+        match stary.as_ref().filter(|_| !p.folder).and_then(|o| o.gotowy(p)) {
+            Some(g) => spis.push(g),
+            None => reszta.push(p),
+        }
+    }
+    let gotowe: u64 = spis.iter().map(|p| p.rozm).sum();
     let watki = if op.watki > 0 { op.watki.min(64) } else { pr.reg.watki() };
-    let u = dobierz(op.poziom, op.slownik_mb, razem, watki);
-    let (krypto, klucze) = op.krypto.map(|(k, l)| (Some(k), Some(l))).unwrap_or_default();
+    let u = dobierz(op.poziom, op.slownik_mb, razem - gotowe, watki);
+    if let Some(o) = &mut stary {
+        // archiwum zaczęte z tymi kluczami musi się nimi skończyć
+        op.krypto = o.krypto.take();
+        op.test_po = true;
+    }
+    let (krypto, klucze) = op.krypto.take().map(|(k, l)| (Some(k), Some(l))).unwrap_or_default();
     let mut los = [0u8; 16];
     getrandom::fill(&mut los).map_err(|e| e.to_string())?;
     let mut nag = Naglowek {
-        id: blake3::hash(&los).to_hex()[..32].to_string(),
+        id: stary.as_ref().map_or_else(|| blake3::hash(&los).to_hex()[..32].to_string(), |o| o.id.clone()),
         // najdłuższe możliwe liczby: długość nagłówka jest ustalana przed zapisem danych
         dane: u64::MAX,
         indeks: (u64::MAX, u64::MAX, u64::MAX),
@@ -277,15 +469,49 @@ fn zapisz_archiwum(tmp: &Path, pliki: &[Wejscie], mut pominiete: Vec<String>, op
         krypto,
     };
     let start = nag.zapisz(0)?.len();
-    let plik = File::options().read(true).write(true).create_new(true).open(tmp).map_err(|e| io("nie mogę utworzyć", tmp, e))?;
+    if stary.as_ref().is_some_and(|o| o.start != start) {
+        return blad(ZLY_POSTEP);
+    }
+    let plik = File::options().read(true).write(true).create_new(stary.is_none()).open(tmp).map_err(|e| io("nie mogę utworzyć", tmp, e))?;
+    let mut limit = 0;
+    let zap = match (&stary, chron) {
+        (Some(o), Some(c)) => {
+            limit = o.numery;
+            Some(wznow::Zapis::dalej(tmp, c, o)?)
+        }
+        (None, Some(c)) if razem >= wznow::OPLACA_SIE => {
+            let z = wznow::Zapis::nowy(tmp, c, &nag.id, start, nag.krypto.as_ref().zip(klucze.as_ref()))?;
+            limit = z.rezerwuj(0)?;
+            Some(z)
+        }
+        _ => None,
+    };
+    let dz = zap.as_ref();
+    let wznowione = stary.is_some();
+    // numery zarezerwowane przed przerwaniem mogły być użyte, więc zaczynamy za nimi
+    let stare = if wznowione { limit } else { 0 };
+    let (mut znane, mut gotowe_bloki, mut koniec_danych) = (Znane::new(), vec![], 0);
+    if let Some(o) = stary {
+        koniec_danych = o.koniec_danych();
+        gotowe_bloki.resize(o.bloki.keys().max().map_or(0, |n| *n as usize + 1), Blok::default());
+        for (nr, b) in o.bloki {
+            gotowe_bloki[nr as usize] = b;
+        }
+        znane = o.znane;
+    }
 
-    pr.postep.etap(if op.poziom == 0 { "Zapis" } else { "Kompresja" }, razem);
-    let n_blok = razem.min(u.blok as u64);
-    let baza = u.ram + 2 * n_blok + (3 * razem).min(4 * PARTIA as u64);
+    pr.postep.zapisane.store(gotowe, Relaxed);
+    pr.postep.wynik.store(koniec_danych, Relaxed);
+    pr.postep.etap_od(if op.poziom == 0 { "Zapis" } else { "Kompresja" }, razem, gotowe);
+    let n_blok = (razem - gotowe).min(u.blok as u64);
+    let baza = u.ram + 2 * n_blok + (3 * (razem - gotowe)).min(4 * PARTIA as u64);
     let _ram = pr.reg.rezerwuj(baza, &pr.st).ok_or(ANULOWANO)?;
+    let ten_sam = |p: &&Wejscie| crate::dysk::litera(tmp).is_some_and(|d| crate::dysk::litera(&p.sciezka) == Some(d));
+    let glowica = (reszta.iter().any(ten_sam) && crate::dysk::talerzowy(tmp)).then(Glowica::default);
+    let glowica = glowica.as_ref();
     let awaria: Mutex<Option<String>> = Mutex::new(None);
-    let bloki: Mutex<Vec<Blok>> = Mutex::new(vec![]);
-    let koniec = AtomicU64::new(0);
+    let bloki: Mutex<Vec<Blok>> = Mutex::new(gotowe_bloki);
+    let koniec = AtomicU64::new(koniec_danych);
     let (tx, rx) = mpsc::sync_channel::<Zadanie>(1);
     let rx = Mutex::new(rx);
     // osobne sterowanie: wątki czekające na RAM kończą razem z kolejką
@@ -318,14 +544,22 @@ fn zapisz_archiwum(tmp: &Path, pliki: &[Wejscie], mut pominiete: Vec<String>, op
                 d = pr.postep.mierz(&pr.postep.czas_cpu, || k.szyfruj(z.nr as u64, d))?;
             }
             let poz = koniec.fetch_add(d.len() as u64, SeqCst);
-            pr.postep.mierz(&pr.postep.czas_dysku, || pisz_od(&plik, &d, start as u64 + poz)).map_err(|e| io("błąd zapisu", tmp, e))?;
+            {
+                let _g = glowica.map(Glowica::zajmij);
+                // bez opróżnienia pamięci Windows zapis i tak wszedłby w sam środek następnego odczytu
+                pr.postep.mierz(&pr.postep.czas_dysku, || pisz_od(&plik, &d, start as u64 + poz).and_then(|_| if glowica.is_some() { plik.sync_data() } else { Ok(()) })).map_err(|e| io("błąd zapisu", tmp, e))?;
+            }
             pr.postep.wynik.fetch_add(d.len() as u64, Relaxed);
             pr.postep.zapisane.fetch_add(rozm, Relaxed);
             let mut b = bloki.lock().unwrap();
             if b.len() <= z.nr as usize {
                 b.resize(z.nr as usize + 1, Blok::default());
             }
-            b[z.nr as usize] = Blok { poz, spak: d.len() as u64, rozm, silnik, poziom: u.poziom, filtr, skrot };
+            let nowy = Blok { poz, spak: d.len() as u64, rozm, silnik, poziom: u.poziom, filtr, skrot };
+            if let Some(x) = dz {
+                x.blok(z.nr, nowy.clone(), z.fragmenty);
+            }
+            b[z.nr as usize] = nowy;
             Ok(())
         }));
         if let Err(e) = w.unwrap_or_else(|_| blad("wewnętrzny błąd kompresji")) {
@@ -333,19 +567,51 @@ fn zapisz_archiwum(tmp: &Path, pliki: &[Wejscie], mut pominiete: Vec<String>, op
         }
     };
 
-    let mut spis: Vec<Plik> = Vec::with_capacity(pliki.len());
-    let (wyn, duplikaty) = std::thread::scope(|s| {
+    // dziennik postępu pisze osobny wątek, żeby opróżnianie pamięci dysku nie wstrzymywało kompresji
+    let koniec_pracy = (Mutex::new(false), Condvar::new());
+    let utrwalaj = |z: &wznow::Zapis| {
+        let mut odstep = UTRWALAJ;
+        loop {
+            let (k, _) = koniec_pracy.1.wait_timeout_while(koniec_pracy.0.lock().unwrap(), odstep, |k| !*k).unwrap();
+            let ostatni = *k;
+            drop(k);
+            let t = Instant::now();
+            if let Err(e) = z.utrwal(&plik, tmp) {
+                awaria.lock().unwrap().get_or_insert(e);
+                return;
+            }
+            if ostatni {
+                return;
+            }
+            // na wolnym dysku najwyżej ok. 1/10 czasu
+            odstep = UTRWALAJ.max(t.elapsed() * 10);
+        }
+    };
+    let praca = |tx| std::thread::scope(|s| {
         for i in 0..watki {
             let r = &robotnik;
             s.spawn(move || r(i));
         }
-        let mut sk = Skladacz { blok: vec![], klasa: Klasa::Tekst, nr: 0, u, znane: HashMap::new(), duplikaty: 0, tx, awaria: &awaria };
-        let w = czytaj_pliki(pliki, &mut sk, &mut spis, &mut pominiete, op.duplikaty, op.wnetrze && op.poziom > 0, watki, pr).and_then(|_| sk.wyslij());
-        let dup = sk.duplikaty;
+        let mut sk = Skladacz {
+            blok: vec![], klasa: Klasa::Tekst, nr: stare, u, znane, powtorki: op.duplikaty, duplikaty: 0, wznowione: gotowe, stare, fragmenty: vec![], limit, dz, tx, awaria: &awaria,
+        };
+        let w = czytaj_pliki(&reszta, &mut sk, &mut spis, &mut pominiete, op.duplikaty, op.wnetrze && op.poziom > 0, watki, glowica, pr).and_then(|_| sk.wyslij());
+        let dup = (sk.duplikaty, sk.wznowione);
         drop(sk); // zamyka kolejkę
         // wątek 0 opróżni kolejkę sam; czekającym na RAM nic już nie przypadnie
         st_rez.anuluj();
         (w, dup)
+    });
+    let (wyn, (mut duplikaty, z_poprzedniego)) = std::thread::scope(|s| {
+        if let Some(z) = dz {
+            let u = &utrwalaj;
+            s.spawn(move || u(z));
+        }
+        // także panika nie może zostawić wątku dziennika czekającego bez końca
+        let w = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| praca(tx)));
+        *koniec_pracy.0.lock().unwrap() = true;
+        koniec_pracy.1.notify_all();
+        w.unwrap_or_else(|p| std::panic::resume_unwind(p))
     });
     if let Some(e) = awaria.into_inner().unwrap() {
         return Err(e);
@@ -365,16 +631,19 @@ fn zapisz_archiwum(tmp: &Path, pliki: &[Wejscie], mut pominiete: Vec<String>, op
         }
     }
     let poz = koniec.load(SeqCst);
-    pisz_od(&plik, &z, start as u64 + poz).map_err(|e| io("błąd zapisu", tmp, e))?;
     nag.indeks = (poz, z.len() as u64, j.len() as u64);
     nag.indeks_skrot = skrot(&z);
     nag.dane = poz + z.len() as u64;
     drop(plik);
     drop(j);
-    dokoncz(tmp, &nag, start, Some(&z), pr)?;
     drop(_ram);
-
-    let mut pod = Podsumowanie {
+    if wznowione {
+        // powtórki policzone przed przerwaniem i po nim: wszystko, co wskazują pliki, bez jednej kopii każdego użytego bloku
+        let uzyte: HashSet<u32> = indeks.pliki.iter().flat_map(|p| p.zakresy.iter().map(|z| z.0)).collect();
+        let kopie: u64 = uzyte.iter().map(|n| indeks.bloki[*n as usize].rozm).sum();
+        duplikaty = indeks.pliki.iter().map(Plik::strumien).sum::<u64>().saturating_sub(kopie);
+    }
+    let pod = Podsumowanie {
         plik: cel.display().to_string(),
         plikow: indeks.pliki.iter().filter(|p| !p.folder).count() as u64,
         przed: indeks.pliki.iter().map(|p| p.rozm).sum(),
@@ -382,31 +651,70 @@ fn zapisz_archiwum(tmp: &Path, pliki: &[Wejscie], mut pominiete: Vec<String>, op
         naprawa: crate::naprawa::rozmiar_sekcji(nag.dane, nag.naprawa),
         test: "NOT_RUN".into(),
         pominiete,
+        wznowione: z_poprzedniego,
         ..Default::default()
     };
+    if let Some(d) = dz {
+        d.domkniecie(&nag, &pod, &z)?;
+    }
+    domknij(tmp, cel, &nag, start, &z, pod, &op, klucze.as_ref(), dz.map(|d| (d, wznowione.then_some((false, 0)))), pr)
+}
+
+/// Od gotowego spisu plików do archiwum pod nazwą docelową. `dz`: dziennik i, gdy zadanie jest wznowione,
+/// czy przerwał je podział na części i ile bajtów było już skopiowanych na dysk docelowy.
+#[allow(clippy::too_many_arguments)]
+fn domknij(tmp: &Path, cel: &Path, nag: &Naglowek, start: usize, z: &[u8], mut pod: Podsumowanie, op: &Opcje, klucze: Option<&Klucze>, dz: Option<(&wznow::Zapis, Option<(bool, u64)>)>, pr: &Praca) -> Wynik<Podsumowanie> {
+    let plik = File::options().write(true).open(tmp).map_err(|e| io("nie mogę otworzyć", tmp, e))?;
+    pisz_od(&plik, z, start as u64 + nag.indeks.0).map_err(|e| io("błąd zapisu", tmp, e))?;
+    drop(plik);
+    let ram = nag.naprawa.map_or(0, |r| crate::naprawa::pamiec(nag.dane, &r)) + z.len() as u64;
+    let _ram = pr.reg.rezerwuj(ram, &pr.st).ok_or(ANULOWANO)?;
+    dokoncz(tmp, nag, start, Some(z), pr)?;
+    drop(_ram);
+    pod.po = std::fs::metadata(tmp).map_err(|e| io("nie mogę odczytać", tmp, e))?.len();
+    let dzielone = op.czesci_mb > 0 && pod.po > op.czesci_mb * MB as u64;
+    // test odczytu dotyczy pliku, który zostaje użytkownikowi, czyli już kopii na dysku docelowym
+    let gotowy = if dzielone { tmp.to_path_buf() } else { przenies_do_celu(tmp, cel, dz.map(|d| (d.0, d.1.map_or(0, |x| x.1))), pr)? };
     if op.test_po {
-        let a = Archiwum::otworz(tmp)?;
-        let (i, _) = a.indeks(klucze.as_ref())?;
-        let t = crate::rozpakuj::przebieg(&a, &i, klucze.as_ref(), None, None, obce::Kolizja::Pomin, "Test", pr)?;
-        if !t.bledy.is_empty() {
-            return blad(format!("archiwum nie przeszło testu odczytu, usunięto je: {}", t.bledy[0]));
+        let a = Archiwum::otworz(&gotowy)?;
+        let zle = |e: String| {
+            // błąd dysku albo przerwanie nie znaczy, że archiwum jest złe
+            if pr.st.anulowane() || obce::kod_windows(&e).is_some() { e } else if matches!(dz, Some((_, Some(_)))) { format!("{ZLY_POSTEP}: {e}") } else { format!("{ZLY_TEST}, usunięto je: {e}") }
+        };
+        let (i, _) = a.indeks(klucze).map_err(zle)?;
+        let t = crate::rozpakuj::przebieg(&a, &i, klucze, None, None, obce::Kolizja::Pomin, "Test", None, pr)?;
+        if let Some(e) = t.bledy.first() {
+            return blad(zle(e.clone()));
         }
         pod.test = "PASS".into();
     }
-    pod.po = std::fs::metadata(tmp).map_err(|e| io("nie mogę odczytać", tmp, e))?.len();
-    if op.czesci_mb > 0 && pod.po > op.czesci_mb * MB as u64 {
-        podziel(tmp, cel, op.czesci_mb * MB as u64, pr)?;
+    if dzielone {
+        podziel(tmp, cel, op.czesci_mb * MB as u64, dz.map(|d| (d.0, d.1.map(|x| x.0))), pr)?;
         pod.plik += ".001";
+        if let Some((d, _)) = dz {
+            d.koniec(&pod)?;
+        }
         let _ = std::fs::remove_file(tmp);
     } else {
-        std::fs::rename(tmp, cel).map_err(|e| io("nie mogę zapisać", cel, e))?;
+        let dokad = wolny_cel(cel, op.cel_byl);
+        if dokad != cel {
+            pod.plik = dokad.display().to_string();
+        }
+        if let Some((d, _)) = dz {
+            d.koniec(&pod)?;
+        }
+        std::fs::rename(&gotowy, &dokad).map_err(|e| io("nie mogę zapisać", &dokad, e))?;
+        if gotowy != tmp {
+            obce::skasuj(tmp);
+        }
     }
     Ok(pod)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn czytaj_pliki(pliki: &[Wejscie], sk: &mut Skladacz, spis: &mut Vec<Plik>, pom: &mut Vec<String>, dup: bool, wn: bool, watki: usize, pr: &Praca) -> Wynik<()> {
+fn czytaj_pliki(pliki: &[&Wejscie], sk: &mut Skladacz, spis: &mut Vec<Plik>, pom: &mut Vec<String>, dup: bool, wn: bool, watki: usize, glowica: Option<&Glowica>, pr: &Praca) -> Wynik<()> {
     let mut i = 0;
+    let mut talerze = std::collections::HashMap::new();
     while i < pliki.len() {
         // partia małych plików, rozbierana równolegle
         let (od, mut suma) = (i, 0);
@@ -415,25 +723,35 @@ fn czytaj_pliki(pliki: &[Wejscie], sk: &mut Skladacz, spis: &mut Vec<Plik>, pom:
             i += 1;
         }
         if i == od {
-            duzy(&pliki[i], sk, spis, pom, dup, pr)?;
+            duzy(pliki[i], sk, spis, pom, dup, glowica, pr)?;
             i += 1;
             continue;
         }
         let partia = &pliki[od..i];
+        let dziennik = sk.dz.is_some();
+        // z dysku talerzowego czyta jeden wątek naraz, pliki po kolei; pozostałe w tym czasie rozbierają i liczą skróty
+        let kolejno = partia.iter().any(|p| crate::dysk::litera(&p.sciezka).is_some_and(|d| *talerze.entry(d).or_insert_with(|| crate::dysk::talerzowy(&p.sciezka))));
+        let kolej = Mutex::new(());
+        // na wspólnym dysku cała partia czyta się bez przerwy na zapis; dysk zwalnia ostatni odczyt
+        let dysk = Mutex::new(glowica.filter(|_| kolejno).map(|g| { pr.reg.bramka(&pr.st); g.zajmij() }));
+        let zajety = kolejno && glowica.is_some();
         let nast = AtomicU64::new(0);
         let gotowe: Vec<Mutex<Option<Wynik<Gotowy>>>> = partia.iter().map(|_| Mutex::new(None)).collect();
         std::thread::scope(|s| {
             for _ in 0..watki.min(partia.len()).min(1 + suma as usize / (256 << 10)) {
                 s.spawn(|| loop {
+                    // z zajętym dyskiem nie wolno czekać w bramce: na dysk mogą czekać wątki, które mają w niej miejsce
+                    if if zajety { pr.st.anulowane() } else { !pr.reg.bramka(&pr.st) } {
+                        break;
+                    }
+                    let g = kolejno.then(|| kolej.lock().unwrap_or_else(|e| e.into_inner()));
                     let k = nast.fetch_add(1, SeqCst) as usize;
-                    let Some(p) = partia.get(k) else { break };
+                    let zwolnij = || drop(dysk.lock().unwrap_or_else(|e| e.into_inner()).take());
+                    let Some(p) = partia.get(k) else { zwolnij(); break };
                     if p.folder {
                         continue;
                     }
-                    if !pr.reg.bramka(&pr.st) {
-                        break;
-                    }
-                    *gotowe[k].lock().unwrap() = Some(przygotuj(p, dup, wn, pr));
+                    *gotowe[k].lock().unwrap() = Some(przygotuj(p, dup, dziennik, wn, || { drop(g); if k + 1 == partia.len() { zwolnij() } }, pr));
                 });
             }
         });
@@ -446,17 +764,22 @@ fn czytaj_pliki(pliki: &[Wejscie], sk: &mut Skladacz, spis: &mut Vec<Plik>, pom:
                         pr.postep.plik(&p.nazwa);
                         sk.klasa(klasa(&p.nazwa))?;
                         let mut poz = 0;
-                        let byly = sk.duplikaty;
+                        let byly = sk.oszczedzone();
                         for (n, s) in g.frag {
                             sk.dodaj(&g.strumien[poz..poz + n], s, &mut wpis.zakresy)?;
                             poz += n;
                         }
                         // duplikaty nie trafią do kompresora, a rozbiór zmienia długość; postęp liczymy w bajtach wejścia
-                        pr.postep.dodaj(sk.duplikaty - byly);
-                        pr.postep.zapisane.fetch_add(sk.duplikaty - byly, Relaxed);
+                        pr.postep.dodaj(sk.oszczedzone() - byly);
+                        pr.postep.zapisane.fetch_add(sk.oszczedzone() - byly, Relaxed);
                         pr.postep.wszystko.fetch_add((g.strumien.len() as u64).saturating_sub(g.rozm), Relaxed);
                         (wpis.rozm, wpis.skrot, wpis.przepis) = (g.rozm, g.skrot, g.przepis);
+                        if let Some(d) = sk.dz {
+                            d.plik(p, &wpis);
+                        }
                     }
+                    // bez dysku ze źródłami archiwum byłoby po cichu niepełne
+                    Some(Err(e)) if zrodlo_zniknelo(&e, &p.sciezka) => return Err(crate::dysk::oznacz(e, &[p.sciezka.clone()])),
                     Some(Err(e)) => {
                         pom.push(e);
                         continue;
@@ -470,17 +793,24 @@ fn czytaj_pliki(pliki: &[Wejscie], sk: &mut Skladacz, spis: &mut Vec<Plik>, pom:
     Ok(())
 }
 
-fn przygotuj(p: &Wejscie, dup: bool, wn: bool, pr: &Praca) -> Wynik<Gotowy> {
-    let d = pr.postep.mierz(&pr.postep.czas_dysku, || std::fs::read(&p.sciezka)).map_err(|e| format!("{}: {e}", p.sciezka.display()))?;
+fn zrodlo_zniknelo(e: &str, p: &Path) -> bool {
+    obce::dysk_zniknal(e) || !crate::dysk::dostepny(p)
+}
+
+fn przygotuj(p: &Wejscie, dup: bool, dziennik: bool, wn: bool, po_odczycie: impl FnOnce(), pr: &Praca) -> Wynik<Gotowy> {
+    let d = pr.postep.mierz(&pr.postep.czas_dysku, || std::fs::read(&p.sciezka));
+    po_odczycie();
+    let d = d.map_err(|e| format!("{}: {e}", p.sciezka.display()))?;
     let (rozm, skrot) = (d.len() as u64, skrot(&d));
     let (strumien, przepis) = pr.postep.mierz(&pr.postep.czas_cpu, || if wn { wnetrze::rozbierz(&d) } else { None }).unwrap_or((d, vec![]));
-    let frag = fragmenty(&strumien, dup);
+    let frag = fragmenty_ze_skrotem(&strumien, dup, dziennik);
     Ok(Gotowy { strumien, przepis, skrot, rozm, frag })
 }
 
-fn duzy(p: &Wejscie, sk: &mut Skladacz, spis: &mut Vec<Plik>, pom: &mut Vec<String>, dup: bool, pr: &Praca) -> Wynik<()> {
+fn duzy(p: &Wejscie, sk: &mut Skladacz, spis: &mut Vec<Plik>, pom: &mut Vec<String>, dup: bool, glowica: Option<&Glowica>, pr: &Praca) -> Wynik<()> {
     let mut f = match File::open(&p.sciezka) {
         Ok(f) => f,
+        Err(e) if zrodlo_zniknelo(&e.to_string(), &p.sciezka) => return Err(crate::dysk::oznacz(io("nie mogę odczytać", &p.sciezka, e), &[p.sciezka.clone()])),
         Err(e) => {
             pom.push(format!("{}: {e}", p.sciezka.display()));
             return Ok(());
@@ -493,7 +823,10 @@ fn duzy(p: &Wejscie, sk: &mut Skladacz, spis: &mut Vec<Plik>, pom: &mut Vec<Stri
     let (mut b, mut pelne) = (vec![0u8; 16 * MB], 0);
     loop {
         pr.dalej()?;
-        let n = pr.postep.mierz(&pr.postep.czas_dysku, || f.read(&mut b[pelne..])).map_err(|e| io("błąd odczytu", &p.sciezka, e))?;
+        let n = {
+            let _g = glowica.map(Glowica::zajmij);
+            pr.postep.mierz(&pr.postep.czas_dysku, || f.read(&mut b[pelne..])).map_err(|e| io("błąd odczytu", &p.sciezka, e))?
+        };
         h.update(&b[pelne..pelne + n]);
         wpis.rozm += n as u64;
         pelne += n;
@@ -501,15 +834,15 @@ fn duzy(p: &Wejscie, sk: &mut Skladacz, spis: &mut Vec<Plik>, pom: &mut Vec<Stri
             continue;
         }
         let mut poz = 0;
-        for (dl, s) in fragmenty(&b[..pelne], dup) {
+        for (dl, s) in fragmenty_ze_skrotem(&b[..pelne], dup, sk.dz.is_some()) {
             // ostatni fragment mógł zostać ucięty końcem bufora: wraca do następnej porcji
             if n > 0 && poz + dl == pelne {
                 break;
             }
-            let byly = sk.duplikaty;
+            let byly = sk.oszczedzone();
             sk.dodaj(&b[poz..poz + dl], s, &mut wpis.zakresy)?;
-            pr.postep.dodaj(sk.duplikaty - byly);
-            pr.postep.zapisane.fetch_add(sk.duplikaty - byly, Relaxed);
+            pr.postep.dodaj(sk.oszczedzone() - byly);
+            pr.postep.zapisane.fetch_add(sk.oszczedzone() - byly, Relaxed);
             poz += dl;
         }
         b.copy_within(poz..pelne, 0);
@@ -519,6 +852,9 @@ fn duzy(p: &Wejscie, sk: &mut Skladacz, spis: &mut Vec<Plik>, pom: &mut Vec<Stri
         }
     }
     wpis.skrot = h.finalize().to_hex().to_string();
+    if let Some(d) = sk.dz {
+        d.plik(p, &wpis);
+    }
     spis.push(wpis);
     Ok(())
 }
@@ -546,26 +882,62 @@ pub(crate) fn dokoncz(tmp: &Path, nag: &Naglowek, start: usize, indeks: Option<&
     f.sync_all().map_err(zap)
 }
 
-fn podziel(tmp: &Path, cel: &Path, ile: u64, pr: &Praca) -> Wynik<()> {
+fn nazwa_czesci(cel: &Path, i: u64) -> PathBuf {
+    let mut n = cel.as_os_str().to_os_string();
+    n.push(format!(".{i:03}"));
+    n.into()
+}
+
+/// Usuwa wszystko, co zostawiło przerwane zadanie, którego nikt nie będzie kończył.
+pub fn porzuc(tmp: &Path, cel: &Path, chron: wznow::Ochrona) {
+    // części powstałe przed przerwaniem; po ostatnim wpisie archiwum jest gotowe i zostaje
+    if Odczyt::wczytaj(tmp, chron).is_ok_and(|o| o.is_some_and(|o| o.podzial && o.koniec.is_none())) {
+        usun_czesci(tmp, cel, true);
+    }
+    usun_robocze(tmp, cel);
+}
+
+/// Usuwa części, ale tylko te, które zapisało to zadanie: pierwsza zaczyna się tak samo jak jego plik roboczy, razem
+/// z losowym numerem archiwum. Pod tą samą nazwą może już leżeć inne, gotowe archiwum. `pusta`: czy uznać też pustą.
+fn usun_czesci(tmp: &Path, cel: &Path, pusta: bool) {
+    let poczatek = |p: &Path| -> std::io::Result<Vec<u8>> {
+        let mut b = vec![];
+        File::open(p)?.take(64 << 10).read_to_end(&mut b)?;
+        Ok(b)
+    };
+    let (Ok(a), Ok(b)) = (poczatek(tmp), poczatek(&nazwa_czesci(cel, 1))) else { return };
+    if if b.is_empty() { pusta } else { b.len() > 256.min(a.len() / 2) && a.starts_with(&b) } {
+        for i in 1.. {
+            if std::fs::remove_file(nazwa_czesci(cel, i)).is_err() {
+                break;
+            }
+        }
+    }
+}
+
+fn podziel(tmp: &Path, cel: &Path, ile: u64, dz: Option<(&wznow::Zapis, Option<bool>)>, pr: &Praca) -> Wynik<()> {
     let mut f = File::open(tmp).map_err(|e| io("nie mogę otworzyć", tmp, e))?;
     let razem = f.metadata().map_err(|e| e.to_string())?.len();
     if razem.div_ceil(ile) > 9999 {
         return blad("za dużo części, wybierz większy rozmiar");
     }
     pr.postep.etap("Podział na części", razem);
-    let nazwa = |i: u64| {
-        let mut n = cel.as_os_str().to_os_string();
-        n.push(format!(".{i:03}"));
-        PathBuf::from(n)
-    };
+    let nazwa = |i| nazwa_czesci(cel, i);
     let ile_czesci = razem.div_ceil(ile);
+    if let Some((_, Some(true))) = dz {
+        // zaczął je ten sam podział, przerwany w połowie
+        usun_czesci(tmp, cel, true);
+    }
     // starsza, dłuższa seria o tej samej nazwie dokleiłaby się przy odczycie
     if let Some(i) = (1..=ile_czesci + 1).find(|i| nazwa(*i).exists()) {
         return blad(format!("plik „{}” już istnieje", nazwa(i).display()));
     }
+    if let Some((d, _)) = dz {
+        d.podzial()?;
+    }
     for i in 1..=ile_czesci {
         let w = (|| {
-            let mut c = File::create(nazwa(i)).map_err(|e| io("nie mogę utworzyć", &nazwa(i), e))?;
+            let mut c = File::create_new(nazwa(i)).map_err(|e| io("nie mogę utworzyć", &nazwa(i), e))?;
             let mut r = (&mut f).take(ile);
             let mut b = vec![0; 4 * MB];
             loop {
@@ -579,7 +951,12 @@ fn podziel(tmp: &Path, cel: &Path, ile: u64, pr: &Praca) -> Wynik<()> {
             }
         })();
         if let Err(e) = w {
-            (1..=i).for_each(|k| drop(std::fs::remove_file(nazwa(k))));
+            // część, której nie udało się utworzyć, bo nazwa jest zajęta, nie jest nasza
+            let moje = if e.contains("nie mogę utworzyć") { i - 1 } else { i };
+            (1..=moje).for_each(|k| drop(std::fs::remove_file(nazwa(k))));
+            if let (Some((d, _)), true) = (dz, (1..=moje).all(|k| std::fs::symlink_metadata(nazwa(k)).is_err_and(|e| e.raw_os_error() == Some(2)))) {
+                let _ = d.podzial_cofniety();
+            }
             return Err(e);
         }
     }
@@ -619,4 +996,56 @@ pub fn zmien_krypto(p: &Path, zmiana: impl FnOnce(&Krypto) -> Wynik<Krypto>, pr:
         let _ = std::fs::remove_file(&tmp);
     }
     w
+}
+
+#[cfg(test)]
+mod testy {
+    use super::*;
+
+    /// Przerwana kopia idzie dalej od utrwalonego miejsca, a to, czego nie utrwalono, powstaje od nowa.
+    /// Pod nazwami części może leżeć już inne archiwum: wolno usunąć tylko własne.
+    #[test]
+    fn tylko_wlasne_czesci() {
+        let f = std::env::temp_dir().join(format!("szw_czesci_{}", std::process::id()));
+        std::fs::create_dir_all(&f).unwrap();
+        let (tmp, cel) = (f.join("a.tmp"), f.join("a.szw"));
+        let dane: Vec<u8> = (0..300_000u32).map(|i| (i * 7 % 251) as u8).collect();
+        std::fs::write(&tmp, &dane).unwrap();
+        let inne: Vec<u8> = dane.iter().map(|b| b ^ 1).collect();
+        for (d, zostaje) in [(&inne, true), (&dane, false)] {
+            for (i, c) in d.chunks(100_000).enumerate() {
+                std::fs::write(nazwa_czesci(&cel, i as u64 + 1), c).unwrap();
+            }
+            usun_czesci(&tmp, &cel, true);
+            assert!((1..=3).all(|i| nazwa_czesci(&cel, i).exists() == zostaje));
+        }
+        let _ = std::fs::remove_file(&tmp);
+        let _ = std::fs::remove_dir(&f);
+    }
+
+    #[test]
+    fn kopia_od_miejsca() {
+        let f = std::env::temp_dir().join(format!("szw_kopia_{}", std::process::id()));
+        for x in ["a", "b"] {
+            std::fs::create_dir_all(f.join(x)).unwrap();
+        }
+        let (tmp, cel) = (f.join("a/x.tmp"), f.join("b/x.szw"));
+        let dane: Vec<u8> = (0..20 * MB).map(|i| (i / 7) as u8).collect();
+        std::fs::write(&tmp, &dane).unwrap();
+        // znacznik w utrwalonej części dowodzi, że nie skopiowano jej drugi raz
+        let mut czesc = vec![0xEE; 10 * MB];
+        czesc.extend([0x11; 3 * MB]);
+        std::fs::write(f.join("b/x.tmp"), &czesc).unwrap();
+        let pr = Praca::nowa(regulator::Regulator::start(None));
+        let z = wznow::Zapis::nowy(&tmp, |b, _| Some(b.to_vec()), "id", 0, None).unwrap();
+        let k = przenies_do_celu(&tmp, &cel, Some((&z, 10 << 20)), &pr).unwrap();
+        let w = std::fs::read(&k).unwrap();
+        assert!(w.len() == dane.len() && w[..10 * MB] == czesc[..10 * MB] && w[10 * MB..] == dane[10 * MB..]);
+        // bez dziennika: cały od początku
+        let k = przenies_do_celu(&tmp, &cel, None, &pr).unwrap();
+        assert!(std::fs::read(&k).unwrap() == dane);
+        // ten sam folder: nie ma czego kopiować
+        assert_eq!(przenies_do_celu(&tmp, &f.join("a/x.szw"), None, &pr).unwrap(), tmp);
+        std::fs::remove_dir_all(&f).unwrap();
+    }
 }

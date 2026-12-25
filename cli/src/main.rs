@@ -4,8 +4,10 @@ mod hasla;
 mod kolejka;
 mod komputer;
 mod polecenia;
+mod przerwa;
 mod serwer;
 mod system;
+mod trwale;
 mod wewnatrz;
 
 use polecenia::{wykonaj, Pamiec, Polecenie};
@@ -14,14 +16,15 @@ use serde_json::{json, Map, Value};
 use std::process::ExitCode;
 use std::sync::atomic::Ordering::Relaxed;
 
-pub const WERSJA: &str = "1.05";
-const POMOC: &str = "SzyfroWizer 1.05
+pub const WERSJA: &str = "1.06";
+const POMOC: &str = "SzyfroWizer 1.06
 
 szw spakuj ARCHIWUM PLIK...        --poziom 0-12 (6)  --naprawa 0-100 (3)  --format szw|zip|7z|tar|tar.gz|tar.xz|tar.zst
                                    --szyfr NAZWA  --haslo H  --plik-klucz P  --klucz P (.szwklucz lub .szwpub, można powtarzać)
                                    --bez-hasla komputer (otwiera się samo na tym komputerze) | otwarte (otworzy każdy, bez ochrony)
                                    --kdf argon2id|scrypt|pbkdf2  --sila 0-2  --nazwy-jawne  --czesci-mb N  --slownik-mb N  --watki N
                                    --bez-duplikatow  --bez-wnetrza  --bez-filtrow  --bez-testu
+                                   --tmp-folder F (plik tymczasowy na innym, szybkim dysku; gotowe archiwum jest kopiowane na miejsce)
                                    --do-kosza (po udanym teście odczytu pliki źródłowe trafiają do Kosza)
 szw rozpakuj ARCHIWUM FOLDER [NAZWA...]   --kolizja nazwa|nadpisz|pomin  --do-kosza
                                    --wewnetrzne (gdy w środku jest tylko inne archiwum, ewentualnie z plikiem .txt, rozpakuj od razu także je)
@@ -95,7 +98,7 @@ fn zbuduj(arg: &[String]) -> Result<(Polecenie, bool), String> {
                         std::io::stdin().read_line(&mut s).map_err(|e| e.to_string())?;
                         m.insert(nazwa, s.trim_end_matches(['\r', '\n']).into());
                     }
-                    "haslo" | "plik_klucz" | "haslo_klucza" | "bez_hasla" | "nowe_haslo" | "nowy_klucz" | "szyfr" | "kdf" | "format" | "kolizja" | "kiedy" | "godzina" | "plik" => drop(m.insert(nazwa, w.into())),
+                    "tmp_folder" | "haslo" | "plik_klucz" | "haslo_klucza" | "bez_hasla" | "nowe_haslo" | "nowy_klucz" | "szyfr" | "kdf" | "format" | "kolizja" | "kiedy" | "godzina" | "plik" => drop(m.insert(nazwa, w.into())),
                     _ => return Err(format!("nieznana opcja {a}")),
                 }
             }
@@ -232,18 +235,13 @@ fn pokaz(cmd: &str, w: &Value) {
 
 /// Biblioteki rozbioru plików zgłaszają awarią dane, których nie umieją odtworzyć. Silnik to łapie i pakuje
 /// taki fragment bez rozbioru, więc komunikat o awarii tylko straszyłby użytkownika.
-fn ucisz_biblioteki() {
-    let zwykly = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |i| {
-        if !i.location().is_some_and(|l| ["preflate-rs-", "lepton_jpeg-", "cabac-"].iter().any(|b| l.file().contains(b))) {
-            zwykly(i);
-        }
-    }));
+fn zwykla_awaria(miejsce: &str) -> bool {
+    ["preflate-rs-", "lepton_jpeg-", "cabac-"].iter().any(|b| miejsce.contains(b))
 }
 
 fn main() -> ExitCode {
-    ucisz_biblioteki();
     let arg: Vec<String> = std::env::args().skip(1).collect();
+    dziennik::start(if arg.first().is_some_and(|a| a == "serwer") { "silnik" } else { "szw" }, WERSJA, zwykla_awaria);
     match arg.first().map(String::as_str) {
         None | Some("--help" | "-h" | "pomoc") => {
             println!("{POMOC}");
@@ -283,6 +281,7 @@ fn main() -> ExitCode {
     });
     let w = wykonaj(&p, &pr, &Pamiec::wczytaj());
     *koniec.lock().unwrap() = true;
+    serwer::zapisz_wynik(&p, &pr, &w);
     if js {
         let ok = w.is_ok();
         println!("{}", serwer::wynik_json("cli", w));

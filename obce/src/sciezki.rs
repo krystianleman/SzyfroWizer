@@ -164,7 +164,7 @@ impl Drop for Tymczasowy {
     fn drop(&mut self) {
         self.plik = None;
         if !self.sciezka.as_os_str().is_empty() {
-            let _ = std::fs::remove_file(&self.sciezka);
+            crate::awarie::skasuj(&self.sciezka);
         }
     }
 }

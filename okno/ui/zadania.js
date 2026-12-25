@@ -7,16 +7,26 @@ const zadania = new Map(); // id -> zadanie
 let naKoniec = () => {};
 let ponownie = () => {};
 const NAZWY = { spakuj: "Pakowanie", zaszyfruj: "Szyfrowanie", rozpakuj: "Rozpakowanie", odszyfruj: "Odszyfrowanie", sprawdz: "Sprawdzanie", napraw: "Naprawa", harmonogram: "Archiwizacja" };
-const CZYNNE = ["czeka", "trwa", "pauza"];
+/** `stoi`: silnik przerwał zadanie i czeka na dysk albo na decyzję. Ma zapisany postęp, więc zamknięcie okna mu nie szkodzi. */
+const CZYNNE = ["czeka", "trwa", "pauza", "stoi"];
+const czynna = (z) => CZYNNE.includes(z.stan);
 
-export const trwa = () => [...zadania.values()].filter((z) => CZYNNE.includes(z.stan));
+export const trwa = () => [...zadania.values()].filter((z) => czynna(z) && z.stan !== "stoi");
+/** Czy coś się jeszcze liczy (w przerwie: zanim ostatnie zadanie zapisze postęp). */
+export const liczone = () => trwa().some((z) => z.stan === "trwa" || z.stan === "pauza" && z.procent !== undefined && !z.zawieszone);
+/** Zadania, do których silnik jeszcze wróci, razem z przerwanymi: ich pliki docelowe są zajęte. */
+export const niedokonczone = () => [...zadania.values()].filter(czynna);
+/** Czy w przerwie stoi zadanie, które po wznowieniu zacznie się od początku. */
+export const odPoczatku = () => trwa().some((z) => z.odPoczatku);
+const anulowaneBezSilnika = new Set();
 export const wszystkieZadania = () => [...zadania.values()];
 
 const bezHasel = ({ haslo, haslo_klucza, ...reszta }) => reszta;
 
 /** Zleca zadanie silnikowi. `cmd` z hasłami idzie od razu dalej, w karcie zostaje bez nich. */
 export function zlec({ rodzaj, nazwa, cmd, uklad }) {
-  const z = { id: Silnik.noweId(), rodzaj, nazwa, cmd: bezHasel(cmd), uklad, stan: "czeka", el: null, cz: {} };
+  const id = Silnik.noweId();
+  const z = { id, nr: id, rodzaj, nazwa, cmd: bezHasel(cmd), uklad, stan: "czeka", el: null, cz: {} };
   zadania.set(z.id, z);
   rysujKarte(z);
   $("trwajace").append(z.el);
@@ -25,7 +35,9 @@ export function zlec({ rodzaj, nazwa, cmd, uklad }) {
   return z;
 }
 function wyslij(z, cmd) {
-  Silnik.wyslij({ ...cmd, id: z.id }).catch((e) => zakoncz(z, { ok: false, blad: String(e) }));
+  // opis karty wraca od silnika, gdy zadanie przetrwa ponowne uruchomienie programu
+  const karta = { nr: z.id, rodzaj: z.rodzaj, nazwa: z.nazwa, uklad: z.uklad, cmd: z.cmd };
+  Silnik.wyslij({ ...cmd, id: z.id, karta }).catch((e) => zakoncz(z, { ok: false, blad: String(e) }));
 }
 
 function rysujKarte(z) {
@@ -55,20 +67,70 @@ function rysujKarte(z) {
 }
 
 function stanKarty(z) {
-  const c = z.cz, czynne = CZYNNE.includes(z.stan);
-  z.el.classList.toggle("stoi", z.stan === "pauza" || z.stan === "czeka");
+  const c = z.cz, czynne = czynna(z);
+  z.el.classList.toggle("stoi", czynne && z.stan !== "trwa");
   z.el.classList.toggle("blad", z.stan === "blad");
   c.uchwyt.hidden = !czynne;
   c.ster.hidden = !czynne;
   c.x.hidden = czynne;
   c.pauza.hidden = !!z.haslo; // silnik nie ma już tego zadania
   c.pasek.hidden = c.wEtapie.hidden = !czynne;
-  const p = z.stan === "pauza";
+  const p = z.stan === "pauza" || z.stan === "stoi";
   c.pauza.replaceChildren(ikona(p ? "wznow" : "pauza"), p ? "Wznów" : "Pauza");
   c.pauza.title = p ? "Wznów to zadanie" : "Wstrzymaj tylko to zadanie";
   if (z.stan === "czeka") c.etap.textContent = z.powod || "Czeka na swoją kolej";
-  if (p) c.etap.textContent = "Wstrzymane";
+  if (p) c.etap.textContent = z.stan === "stoi" ? "Przerwane" : "Wstrzymane";
 }
+
+const POWODY = { dysk: "Dysk jest odłączony. Zadanie ruszy samo, gdy wróci.", miejsce: "Zabrakło miejsca na dysku. Zwolnij miejsce i wznów zadanie.", awarie: "Program kilka razy zakończył się w trakcie tego zadania." };
+/** Silnik zatrzymał zadanie i trzyma je na dysku. */
+function stanelo(z, m) {
+  if (!czynna(z)) return;
+  z.stan = "stoi";
+  z.cz.anuluj.disabled = z.cz.pauza.disabled = false;
+  naTekst(z.cz.p1, POWODY[m.powod] || duza(bezZnacznika(m.blad)));
+  naTekst(z.cz.p2, m.od_miejsca ? "Postęp jest zapisany." : "Po wznowieniu zacznie się od początku.");
+  naTekst(z.cz.p3, POWODY[m.powod] ? bezZnacznika(m.blad) : "");
+  z.cz.p3.title = z.cz.p3.textContent;
+  stanKarty(z);
+  ile();
+}
+function przestaw(z, id) {
+  zadania.delete(z.id);
+  z.id = id;
+  zadania.set(id, z);
+}
+/** Zadania po silniku, który już nie działa: moje karty dostają nowy numer, a zadania z poprzedniego uruchomienia nowe karty. */
+function przejete(m) {
+  let nowe = 0;
+  for (const t of m.zadania) {
+    const k = t.karta || {};
+    // anulowane, gdy silnik nie działał: na liście zadań jeszcze jest
+    if (anulowaneBezSilnika.delete(k.nr)) { Silnik.wyslij({ cmd: "anuluj", id: t.id }).catch(() => {}); continue; }
+    let z = [...zadania.values()].find((x) => czynna(x) && x.sierota && x.nr === k.nr);
+    if (z) przestaw(z, t.id);
+    else {
+      const { cmd, archiwum, cel, wejscie, format } = t;
+      const plik = archiwum || cel || wejscie?.[0] || "";
+      z = { id: t.id, nr: k.nr || t.id, rodzaj: NAZWY[k.rodzaj] ? k.rodzaj : NAZWY[cmd] ? cmd : "spakuj", nazwa: String(k.nazwa || nazwaPliku(plik)), cmd: k.cmd || { cmd, archiwum, cel, wejscie, format }, uklad: k.uklad, stan: "czeka", el: null, cz: {} };
+      zadania.set(z.id, z);
+      rysujKarte(z);
+      $("trwajace").append(z.el);
+      nowe++;
+    }
+    z.sierota = z.haslo = z.zawieszone = z.odPoczatku = false;
+    z.stan = t.pauza ? "pauza" : "czeka";
+    z.powod = t.od_miejsca ? "Wracam do przerwanej pracy" : "Zaczynam przerwane zadanie od początku";
+    z.cz.anuluj.disabled = z.cz.pauza.disabled = false;
+    stanKarty(z);
+    if (t.stoi) stanelo(z, t.stoi);
+  }
+  // krótkich zadań i archiwizacji z harmonogramu silnik nie zapisuje
+  for (const z of [...zadania.values()].filter((x) => x.sierota)) zakoncz(z, { ok: false, blad: PRZERWAL });
+  ile();
+  if (nowe) dymek(`Wracam do przerwanej pracy: ${odmiana(nowe, "zadanie", "zadania", "zadań")}.`, 7000);
+}
+const PRZERWAL = "Silnik przerwał pracę, zanim zadanie się skończyło.";
 
 /** Jeden wiersz o czasie. W pauzie nie ma godziny końca, bo zależy od chwili wznowienia. */
 function opisCzasu(z) {
@@ -79,11 +141,13 @@ function opisCzasu(z) {
   return stoi ? `${t}, po wznowieniu ${ile}` : `${t}, ${z.zostalo < 1 ? "zostaje" : "zostało"} ${ile}, koniec ${godzinaZa(z.zostalo)}`;
 }
 
+const duza = (t) => t && t[0].toUpperCase() + t.slice(1);
 const naTekst = (e, t) => { if (e.textContent !== t) e.textContent = t; };
 function postep(m) {
   const z = zadania.get(m.id);
-  if (!z || !CZYNNE.includes(z.stan)) return;
+  if (!z || !czynna(z) || z.stan === "stoi") return;
   if (z.stan === "czeka") { z.stan = "trwa"; stanKarty(z); }
+  z.zawieszone = z.odPoczatku = false;
   const c = z.cz;
   const p = m.wszystko > 0 ? Math.min(100, (m.zrobione / m.wszystko) * 100) : 0;
   z.procent = p;
@@ -100,7 +164,7 @@ function postep(m) {
 
 function czeka(m) {
   const z = zadania.get(m.id);
-  if (!z || !CZYNNE.includes(z.stan)) return;
+  if (!z || !czynna(z) || z.stan === "stoi") return;
   z.powod = m.powod ? m.powod[0].toUpperCase() + m.powod.slice(1) : "";
   if (z.stan !== "pauza") z.stan = "czeka";
   stanKarty(z);
@@ -109,6 +173,7 @@ function czeka(m) {
 
 function pauza(z) {
   if (!Silnik.dziala) return;
+  if (z.stan === "stoi") return void Silnik.wyslij({ cmd: "wznow", id: z.id }).catch((e) => dymek(String(e)));
   const stop = z.stan !== "pauza";
   Silnik.wyslij({ cmd: stop ? "pauza" : "wznow", id: z.id }).catch((e) => dymek(String(e)));
   z.stan = stop ? "pauza" : z.procent === undefined ? "czeka" : "trwa";
@@ -121,7 +186,7 @@ async function anuluj(z) {
   if (z.haslo) return zakoncz(z, { ok: false, anulowane: true });
   z.cz.anuluj.disabled = z.cz.pauza.disabled = true;
   z.cz.etap.textContent = "Anuluję…";
-  await Silnik.wyslij({ cmd: "anuluj", id: z.id }).catch(() => zakoncz(z, { ok: false, anulowane: true }));
+  await Silnik.wyslij({ cmd: "anuluj", id: z.id }).catch(() => { if (z.sierota) anulowaneBezSilnika.add(z.nr); zakoncz(z, { ok: false, anulowane: true }); });
 }
 export const anulujWszystkie = () => Promise.all(trwa().map(anuluj));
 function usun(z) {
@@ -133,8 +198,8 @@ function usun(z) {
 // ---------- zakończenie ----------
 
 function zakoncz(z, m) {
-  if (!CZYNNE.includes(z.stan)) return;
-  z.haslo = false;
+  if (!czynna(z)) return;
+  z.haslo = z.sierota = false;
   if (!m.ok && m.haslo && Silnik.dziala) return potrzebneHaslo(z, m);
   z.stan = m.ok ? "ok" : m.anulowane ? "anulowane" : "blad";
   z.cz.anuluj.disabled = z.cz.pauza.disabled = false;
@@ -156,6 +221,7 @@ function zakoncz(z, m) {
 }
 
 function wynik(z, w, pisz) {
+  if (w.wznowione > 0) pisz("", `Wznowione po przerwie, ${bajty(w.wznowione)} wzięte z zapisanego postępu.`);
   const pokaz = (s, tekst = "Pokaż w folderze") => s && z.cz.dol.append(przycisk(tekst, () => wywolaj("pokaz_w_folderze", { sciezka: s }).catch((e) => dymek(String(e))), "maly"));
   const wCzasie = w.sekundy >= 0 ? " w " + czas(w.sekundy) : "";
   if (z.rodzaj === "spakuj" || z.rodzaj === "zaszyfruj") {
@@ -239,9 +305,8 @@ function zHaslem(z, dostep) {
   z.cz.dol.replaceChildren();
   z.cz.p1.textContent = "";
   // silnik zakończył poprzednie zadanie, więc powtórka dostaje nowe id
-  zadania.delete(z.id);
-  z.id = Silnik.noweId();
-  zadania.set(z.id, z);
+  przestaw(z, Silnik.noweId());
+  z.nr = z.id;
   stanKarty(z);
   wyslij(z, { ...z.cmd, ...dostep });
 }
@@ -314,15 +379,19 @@ function przeciaganieKarty(z) {
 function pustki() {
   const zak = $("zakonczone").children.length;
   $("karty-pusto").hidden = zadania.size > 0;
+  $("karty").classList.toggle("puste", !zadania.size);
   $("zakonczone-pasek").hidden = !zak;
 }
-function ile() {
-  const n = trwa().length;
+/** Licznik i to, o co program pyta przed zamknięciem. `pilnuj` poprawia drugą liczbę: przerwa, planowane wyłączenie. */
+let pilnuj = (n) => n;
+export function ile() {
+  const n = trwa().length, stoja = [...zadania.values()].filter((z) => z.stan === "stoi").length;
   pustki();
   porzadekGrup();
-  $("licznik").hidden = !n;
-  $("licznik").textContent = n;
-  wywolaj("ile_zadan", { ile: n }).catch(() => {});
+  $("licznik").hidden = !(n + stoja);
+  $("licznik").textContent = n + stoja;
+  $("przerwij").hidden = !pilnuj(n, true);
+  wywolaj("ile_zadan", { ile: pilnuj(n, false) }).catch(() => {});
 }
 
 // ---------- obciążenie ----------
@@ -373,15 +442,23 @@ export function widocznosc(widac) {
   widac ? maskotka.start() : maskotka.stop();
 }
 
-/** Awaria silnika: wszystko, co trwało, kończy się błędem z możliwością ponowienia. */
-export function przerwane() {
-  const t = trwa();
-  t.forEach((z) => zakoncz(z, { ok: false, blad: "Silnik przerwał pracę, zanim zadanie się skończyło." }));
+/** Awaria silnika: karty czekają, aż następny silnik poda, które zadania podejmuje. Pozostałe kończą się błędem. */
+export function osieroc() {
+  const t = [...zadania.values()].filter(czynna);
+  for (const z of t) {
+    if (z.haslo) { zakoncz(z, { ok: false, blad: PRZERWAL }); continue; }
+    z.sierota = true;
+    z.stan = "czeka";
+    z.powod = "Silnik nie działa";
+    z.cz.p1.textContent = z.cz.p2.textContent = z.cz.p3.textContent = "";
+    stanKarty(z);
+  }
+  ile();
   return t.length;
 }
 
 export async function start(opcje) {
-  ({ naKoniec, ponownie } = opcje);
+  ({ naKoniec, ponownie, pilnuj } = opcje);
   const srednia = " Średnia z 5 sekund.";
   mier = {
     cpu: miernik("CPU", "SzyfroWizer i pozostałe programy." + srednia),
@@ -394,6 +471,10 @@ export async function start(opcje) {
   Silnik.on("postep", postep);
   Silnik.on("czeka", czeka);
   Silnik.on("kolejka", kolejkaGrupy);
+  Silnik.on("przejete", przejete);
+  Silnik.on("przerwane", (m) => zadania.has(m.id) && stanelo(zadania.get(m.id), m));
+  Silnik.on("podjete", (m) => { const z = zadania.get(m.id); if (z?.stan === "stoi") { z.stan = m.pauza ? "pauza" : "czeka"; z.powod = ""; z.cz.p1.textContent = z.cz.p2.textContent = z.cz.p3.textContent = ""; stanKarty(z); ile(); } });
+  Silnik.on("zawieszone", (m) => { const z = zadania.get(m.id); if (!z || !czynna(z)) return; z.zawieszone = true; z.odPoczatku = !m.od_miejsca; if (z.stan !== "pauza") { z.stan = "czeka"; z.powod = m.od_miejsca ? "Przerwane, postęp jest zapisany" : "Przerwane, po wznowieniu zacznie się od początku"; naTekst(z.cz.p1, opisCzasu(z)); naTekst(z.cz.p2, ""); stanKarty(z); } });
   Silnik.on("stan", stan);
   Silnik.on("mierniki", mierniki);
   Silnik.on("koniec", (m) => zadania.has(m.id) && zakoncz(zadania.get(m.id), m));
@@ -410,4 +491,5 @@ export async function start(opcje) {
     maskotka = zastepnik($("paczek"));
   }
   maskotka.bieg(0);
+  ile();
 }
