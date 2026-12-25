@@ -142,7 +142,6 @@ input[aria-invalid=true] { border-color: var(--blad); }
 .paczek-miejsce { width: 84px; height: 84px; }
 .bieg-nazwa { font: 600 20px/1.1 var(--opis); }
 #bieg-procent { font-weight: 400; color: var(--drugi); font-variant-numeric: tabular-nums; }
-.bieg-powod { margin-top: 4px; font-size: 13px; line-height: 1.3; color: var(--drugi); }
 .mierniki { grid-column: 1 / -1; display: grid; gap: 9px; font: 13px var(--opis); }
 .mierniki > div { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 8px; }
 .mierniki dd { color: var(--drugi); font-variant-numeric: tabular-nums; text-align: right; }
@@ -290,6 +289,8 @@ details[open] > summary { margin-bottom: 8px; }
 .lista-plikow small { color: var(--drugi); font-family: var(--opis); }
 .lista-plikow button:not(.przycisk) { width: 26px; height: 26px; display: grid; place-items: center; }
 .lista-plikow button svg { width: 14px; height: 14px; }
+.lista-plikow.hasla { max-height: 210px; }
+.lista-plikow input { flex: 1; min-width: 0; height: 26px; }
 .sciezka-tekst { user-select: text; overflow-wrap: anywhere; }
 code { font: 13px var(--opis); user-select: text; overflow-wrap: anywhere; }
 
@@ -313,7 +314,6 @@ code { font: 13px var(--opis); user-select: text; overflow-wrap: anywhere; }
   .silnik { grid-template-columns: 44px 150px minmax(0, 1fr); padding: 6px 14px; }
   .paczek-miejsce { width: 44px; height: 44px; }
   .bieg-nazwa { font-size: 16px; }
-  .bieg-powod { margin-top: 1px; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .mierniki { grid-column: auto; grid-template-columns: 1fr 1fr; gap: 14px; font-size: 12px; }
 }
 @media (max-width: 800px) { .akcje:first-child button { flex-direction: column; gap: 1px; padding: 3px 7px; } .akcje:first-child button span { font-size: 12px; } }

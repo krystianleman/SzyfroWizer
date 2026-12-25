@@ -1,4 +1,6 @@
 //! szw.exe: SzyfroWizer w wierszu poleceń i silnik okna (`szw serwer`).
+mod czas;
+mod hasla;
 mod kolejka;
 mod komputer;
 mod polecenia;
@@ -11,8 +13,8 @@ use serde_json::{json, Map, Value};
 use std::process::ExitCode;
 use std::sync::atomic::Ordering::Relaxed;
 
-pub const WERSJA: &str = "1.03";
-const POMOC: &str = "SzyfroWizer 1.03
+pub const WERSJA: &str = "1.04";
+const POMOC: &str = "SzyfroWizer 1.04
 
 szw spakuj ARCHIWUM PLIK...        --poziom 0-12 (6)  --naprawa 0-100 (3)  --format szw|zip|7z|tar|tar.gz|tar.xz|tar.zst
                                    --szyfr NAZWA  --haslo H  --plik-klucz P  --klucz P (.szwklucz lub .szwpub, można powtarzać)
@@ -32,6 +34,9 @@ szw klucz-komputera                szw klucz-komputera-kopia PLIK.szwklucz  --ha
 szw klucz-komputera-wczytaj PLIK.szwklucz  --haslo-klucza H     (wczytany klucz tylko otwiera archiwa)
 szw klucz-komputera-uzywaj ODCISK  (od teraz ten klucz zamyka też nowe archiwa)
 szw klucz-komputera-nowy           (nowy własny klucz dla nowych archiwów; dotychczasowe zostają i nadal otwierają)
+
+Hasła domyślne (próbowane same przy otwieraniu, gdy nie podasz hasła ani klucza; odczyta je tylko to konto Windows):
+szw hasla-lista                    szw hasla-dodaj [NAZWA] --haslo H        szw hasla-usun NR
 
 Windows:
 szw skojarz OKNO_EXE [ROZSZERZENIE...]     szw menu-wlacz OKNO_EXE     szw menu-wylacz OKNO_EXE     szw odinstaluj OKNO_EXE
@@ -134,7 +139,9 @@ fn zbuduj(arg: &[String]) -> Result<(Polecenie, bool), String> {
             m.insert("wlacz".into(), (cmd == "harmonogram_wlacz").into());
         }
         "prognoza" => drop(m.insert("wejscie".into(), poz.collect::<Vec<_>>().into())),
-        "klucz_komputera" | "klucz_komputera_nowy" => {}
+        "klucz_komputera" | "klucz_komputera_nowy" | "hasla_lista" => {}
+        "hasla_dodaj" => drop(m.insert("nazwa".into(), poz.next().unwrap_or_default().into())),
+        "hasla_usun" => drop(m.insert("hid".into(), wez("numer hasła")?.into())),
         "klucz_komputera_kopia" | "klucz_komputera_wczytaj" => drop(m.insert("prywatny".into(), wez("nazwę pliku klucza")?.into())),
         "klucz_komputera_uzywaj" => drop(m.insert("odcisk".into(), wez("odcisk klucza")?.into())),
         "skojarz" | "menu_wlacz" | "menu_wylacz" | "odinstaluj" => {
@@ -198,11 +205,19 @@ fn pokaz(cmd: &str, w: &Value) {
                 println!("{}  {}  następny: {}  ostatni wynik: {}", x["id"].as_str().unwrap_or(""), x["nazwa"].as_str().unwrap_or(""), x["nastepny"].as_str().unwrap_or("wyłączone"), o["stan"].as_str().unwrap_or("jeszcze nie działało"));
             }
         }
+        "hasla_lista" | "hasla_dodaj" | "hasla_usun" => {
+            for h in w["hasla"].as_array().into_iter().flatten() {
+                println!("{:>4}  {}", h["id"].as_str().unwrap_or(""), h["nazwa"].as_str().unwrap_or(""));
+            }
+        }
         "rozpakuj" | "odszyfruj" => println!("{} plików, {}, {:.1} s", w["plikow"], mb(&w["bajtow"]), w["sekundy"].as_f64().unwrap_or(0.0)),
         _ => println!("{}", serde_json::to_string_pretty(w).unwrap_or_default()),
     }
     for p in w["pominiete"].as_array().into_iter().flatten() {
         eprintln!("pominięto: {}", p.as_str().unwrap_or(""));
+    }
+    if let Some(n) = w["haslo_domyslne"].as_str() {
+        eprintln!("otwarte hasłem domyślnym „{n}”");
     }
     if let Some(u) = w["uwaga"].as_str() {
         eprintln!("uwaga: {u}");

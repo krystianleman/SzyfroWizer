@@ -1,5 +1,5 @@
 // Dolny pasek zadań: karty, kolejność, obciążenie komputera.
-import { $, el, ikona, przycisk, bajty, bajtyOdDo, czas, czasOdDo, plikow, archiwow, toSzw, nazwaPliku, folderPliku, dymek, odmiana } from "./pomoc.js";
+import { $, el, ikona, przycisk, bajty, czas, godzinaZa, plikow, archiwow, toSzw, nazwaPliku, folderPliku, dymek, odmiana } from "./pomoc.js";
 import { Silnik, wywolaj, bezZnacznika } from "./most.js";
 import { zapytajOHaslo, otwarte } from "./okienka.js";
 
@@ -70,6 +70,15 @@ function stanKarty(z) {
   if (p) c.etap.textContent = "Wstrzymane";
 }
 
+/** Jeden wiersz o czasie. W pauzie nie ma godziny końca, bo zależy od chwili wznowienia. */
+function opisCzasu(z) {
+  if (z.trwa === undefined) return "";
+  const t = "Trwa " + czas(z.trwa), stoi = z.stan !== "trwa";
+  if (z.zostalo === undefined) return stoi ? t : t + ", szacuję czas do końca…";
+  const ile = z.zostalo < 1 ? "chwila" : "ok. " + czas(z.zostalo);
+  return stoi ? `${t}, po wznowieniu ${ile}` : `${t}, ${z.zostalo < 1 ? "zostaje" : "zostało"} ${ile}, koniec ${godzinaZa(z.zostalo)}`;
+}
+
 const naTekst = (e, t) => { if (e.textContent !== t) e.textContent = t; };
 function postep(m) {
   const z = zadania.get(m.id);
@@ -82,9 +91,9 @@ function postep(m) {
   c.pasek.setAttribute("aria-valuenow", Math.round(p));
   if (z.stan !== "pauza") naTekst(c.etap, m.etap || NAZWY[z.rodzaj]);
   naTekst(c.procent, m.wszystko > 0 ? Math.floor(p) + "%" : "");
-  const zostalo = z.stan === "pauza" ? "" : m.zostalo_max > 0 ? "Zostało " + czasOdDo(m.zostalo_min || 0, m.zostalo_max) : "Szacuję czas…";
-  naTekst(c.p1, [zostalo, m.szybkosc > 0 && z.stan !== "pauza" ? bajty(m.szybkosc) + "/s" : ""].filter(Boolean).join(", "));
-  naTekst(c.p2, [m.wszystko > 0 ? `${bajty(m.zrobione)} z ${bajty(m.wszystko)}` : "", m.wynik_dotad > 0 ? `wynik ${bajty(m.wynik_dotad)}` : "", m.waskie ? `ogranicza: ${m.waskie}` : ""].filter(Boolean).join(", "));
+  (z.trwa = m.trwa), (z.zostalo = m.zostalo);
+  naTekst(c.p1, opisCzasu(z));
+  naTekst(c.p2, [m.szybkosc > 0 && z.stan !== "pauza" ? bajty(m.szybkosc) + "/s" : "", m.wszystko > 0 ? `${bajty(m.zrobione)} z ${bajty(m.wszystko)}` : "", m.wynik_dotad > 0 ? `wynik ${bajty(m.wynik_dotad)}` : "", m.waskie ? `ogranicza: ${m.waskie}` : ""].filter(Boolean).join(", "));
   naTekst(c.p3, m.plik || "");
   c.p3.title = m.plik || "";
 }
@@ -95,6 +104,7 @@ function czeka(m) {
   z.powod = m.powod ? m.powod[0].toUpperCase() + m.powod.slice(1) : "";
   if (z.stan !== "pauza") z.stan = "czeka";
   stanKarty(z);
+  if (!z.haslo) naTekst(z.cz.p1, opisCzasu(z));
 }
 
 function pauza(z) {
@@ -102,7 +112,7 @@ function pauza(z) {
   const stop = z.stan !== "pauza";
   Silnik.wyslij({ cmd: stop ? "pauza" : "wznow", id: z.id }).catch((e) => dymek(String(e)));
   z.stan = stop ? "pauza" : z.procent === undefined ? "czeka" : "trwa";
-  z.cz.p1.textContent = "";
+  z.cz.p1.textContent = opisCzasu(z);
   stanKarty(z);
   if (!stop && z.stan === "trwa") z.cz.etap.textContent = NAZWY[z.rodzaj];
 }
@@ -135,6 +145,7 @@ function zakoncz(z, m) {
   if (z.stan === "ok") wynik(z, m.wynik || {}, pisz);
   else if (z.stan === "anulowane") pisz("", NAZWY[z.rodzaj] + " anulowane.");
   else pisz("zle", bezZnacznika(m.blad));
+  if (m.wynik?.haslo_domyslne) pisz("", `Otwarte hasłem domyślnym „${m.wynik.haslo_domyslne}”.`);
   if (z.stan !== "ok" && z.uklad) z.cz.dol.append(przycisk("Ponów", () => { usun(z); ponownie(z); }, "maly"));
   stanKarty(z);
   // udane karty nie rosną bez końca, błędy zostają do zamknięcia
@@ -211,7 +222,7 @@ function potrzebneHaslo(z, m) {
   z.cz.p2.textContent = z.cz.p3.textContent = "";
   const podaj = async () => {
     const inne = trwa().filter((x) => x.haslo && x !== z);
-    const o = await zapytajOHaslo(z.cmd.archiwum, { inne: inne.length });
+    const o = await zapytajOHaslo(z.cmd.archiwum, { inne: inne.length, blad: /domyślnych/.test(m.blad) ? bezZnacznika(m.blad) : "" });
     if (!o) return;
     for (const x of [z, ...(o.wszystkie ? inne : [])]) if (x.haslo) zHaslem(x, o.dostep);
   };
@@ -222,6 +233,7 @@ function potrzebneHaslo(z, m) {
 function zHaslem(z, dostep) {
   z.haslo = false;
   z.powod = "";
+  z.trwa = z.zostalo = z.procent = undefined;
   z.cz.dol.replaceChildren();
   z.cz.p1.textContent = "";
   // silnik zakończył poprzednie zadanie, więc powtórka dostaje nowe id
@@ -332,7 +344,6 @@ function stan(m) {
   maskotka.bieg(b);
   naTekst($("bieg-nazwa"), BIEGI[b]);
   naTekst($("bieg-procent"), b === 0 ? "" : (m.procent | 0) + "%");
-  naTekst($("bieg-powod"), m.powod ? m.powod[0].toUpperCase() + m.powod.slice(1) : trwa().length ? "" : "Brak zadań");
   const szer = (e, p) => (e.style.width = Math.max(0, Math.min(100, p)) + "%");
   const { cpu, ram } = mier;
   szer(cpu.moje, m.cpu_my);

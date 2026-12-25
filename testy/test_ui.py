@@ -181,6 +181,7 @@ def upuszczenie_kilku_archiwow(s):
     assert all(x["po_sukcesie"] == "kosz" and x["grupa"] == r[0]["grupa"] and x["grupa_ile"] == 3 and x["wybrane"] is None for x in r)
     assert [x["cel"] for x in r] == ["D:\\Archiwa\\faktury 2024", "D:\\Archiwa\\projekt", "D:\\Archiwa\\serwer"]
     s.p.get_by_text("Czeka na poprzednie archiwum").first.wait_for()
+    s.p.locator("#grupy").get_by_text("każde archiwum samo").wait_for()
     assert "3 archiwa jedno po drugim, ok. 40 s (równolegle ok. 95 s): każde archiwum samo" in s.p.inner_text("#grupy"), s.p.inner_text("#grupy")
     s.zrzut("06_zadania_po_kolei")
     s.p.evaluate("Atrapa.predkosc = 5000")
@@ -213,6 +214,22 @@ def pakowanie_prognoza_i_tryb_odwrotny(s):
     d = s.dialog()
     d.locator(".prognoza tbody tr").nth(12).wait_for()
     s.zrzut("08_kompresja")
+    # zmiana dysku docelowego liczy prognozę od nowa, zmiana folderu na tym samym dysku nie
+    def policzone(n):
+        s.czekaj("n => Atrapa.polecenia.filter(x => x.cmd === 'prognoza').length === n", arg=n)
+        s.p.wait_for_timeout(900)
+        q = s.polecenia("prognoza")
+        assert len(q) == n, len(q)
+        return q[-1]["cel"]
+    n = len(s.polecenia("prognoza"))
+    d.get_by_role("tab", name="Cel").click()
+    d.get_by_label("Folder", exact=True).fill("E:\\Kopie")
+    assert policzone(n + 1).startswith("E:\\Kopie\\")
+    d.get_by_label("Folder", exact=True).fill("E:\\")
+    policzone(n + 1)
+    d.get_by_label("Folder", exact=True).fill("D:\\Projekty")
+    policzone(n + 2)
+    d.get_by_role("tab", name="Kompresja").click()
     d.locator("input[type=range]").focus()
     s.p.keyboard.press("ArrowRight")
     assert "Poziom 7" in d.inner_text()
@@ -433,12 +450,12 @@ def zadania_pauza_kolejnosc_anuluj(s):
     s.upusc("D:\\Archiwa\\faktury 2024.zip", "D:\\Archiwa\\projekt.7z", "D:\\Archiwa\\serwer.tar.gz")
     s.p.get_by_role("heading", name="Rozpakuj 3 archiwa").wait_for()
     s.dialog().get_by_role("button", name="Rozpakuj", exact=True).click()
-    s.p.get_by_text("Zostało").first.wait_for()
+    s.p.get_by_text("koniec ok.").first.wait_for()
     s.p.wait_for_timeout(1500)
     s.zrzut("16_zadania")
     # dolny pasek: karty z równymi marginesami i nic nie wychodzi poza krawędź
     m = s.p.evaluate("""(() => { const z = document.getElementById('zadania').getBoundingClientRect(), k = document.querySelector('#trwajace .karta').getBoundingClientRect();
-      return [z.width, k.left - z.left, z.right - k.right, [...document.querySelectorAll('#mierniki dd, .karta-etap, .bieg-powod')].every(e => e.scrollWidth <= e.clientWidth + 1)]; })()""")
+      return [z.width, k.left - z.left, z.right - k.right, [...document.querySelectorAll('#mierniki dd, .karta-etap, .bieg-nazwa')].every(e => e.scrollWidth <= e.clientWidth + 1)]; })()""")
     assert m[0] >= 380 and abs(m[1] - m[2]) <= 4 and m[3], m
     k = s.p.locator("#trwajace .karta")
     k.nth(0).get_by_role("button", name="Pauza").click()
@@ -446,6 +463,9 @@ def zadania_pauza_kolejnosc_anuluj(s):
     # przyciski mają widoczne podpisy, a krzyżyk „Usuń z listy” dopiero po zakończeniu
     assert "Wznów" in k.nth(0).inner_text() and "Anuluj" in k.nth(0).inner_text()
     assert not k.nth(0).get_by_role("button", name="Usuń z listy").is_visible()
+    # w pauzie zostaje czas pracy, znika godzina końca
+    assert re.search(r"Trwa \S+ (s|min), po wznowieniu ok\. ", k.nth(0).inner_text()) and "koniec" not in k.nth(0).inner_text(), k.nth(0).inner_text()
+    assert re.search(r"Trwa \S+ (s|min), zostało ok\. .+, koniec (jutro )?ok\. \d+:\d\d", k.nth(1).inner_text()), k.nth(1).inner_text()
     s.zrzut("16a_wstrzymane")
     k.nth(0).get_by_role("button", name="Wznów").click()
     assert [x["cmd"] for x in s.p.evaluate("Atrapa.polecenia")][-2:] == ["pauza", "wznow"]
@@ -491,6 +511,9 @@ def uklad_dolny_pasek(s):
         s.p.wait_for_timeout(150)
         m = s.p.evaluate(miary)
         s.zrzut(f"16d_{szer}")
+        # wiersz czasu widać cały, także w wąskim oknie
+        cz = s.p.evaluate("(() => { const p = document.querySelector('.karta-opis p'); return [p.textContent, p.scrollWidth <= p.clientWidth + 1, p.getBoundingClientRect().height]; })()")
+        assert "koniec" in cz[0] and cz[1] and cz[2] < 45, (szer, cz)
         assert m["poziomo"] <= 0 and m["strona"] <= 0 and m["prawo"] < 1 and m["silnik"] < 1 and m["zad"] <= m["cale"] / 2 + 1, (szer, m)
         assert (szer <= 760 or m["dol"] < 1 and abs(m["lewo"]) < 1), (szer, m)
         assert s.p.locator("#lista").bounding_box()["height"] > 60, szer
@@ -563,7 +586,7 @@ def awaria_silnika(s):
     s.p.evaluate("Atrapa.predkosc = 5")
     s.upusc("D:\\Archiwa\\projekt.7z")
     s.dialog().get_by_role("button", name="Rozpakuj", exact=True).click()
-    s.p.get_by_text("Zostało").first.wait_for()
+    s.p.get_by_text("koniec ok.").first.wait_for()
     s.p.evaluate("Atrapa.awaria()")
     b = s.p.locator("#baner")
     b.get_by_role("button", name="Uruchom ponownie").wait_for()   # padł od razu po starcie: bez pętli wznowień
@@ -620,6 +643,62 @@ def zamykanie_okna(s):
 
 
 @test
+def hasla_domyslne(s):
+    s.folder("Dane (D:)", "Archiwa")
+    def okno():
+        s.p.click("[data-akcja=klucze]")
+        s.p.get_by_role("tab", name="Hasła domyślne").click()
+        return s.dialog()
+    def dodaj(d, nazwa, haslo):
+        d.get_by_label("Nazwa (nieobowiązkowa)").fill(nazwa)
+        d.get_by_label("Nowe hasło").last.fill(haslo)
+        s.p.keyboard.press("Enter")
+    d = okno()
+    d.get_by_text("Lista jest pusta").wait_for()
+    d.get_by_role("button", name="Dodaj hasło").click()
+    d.get_by_text("Wpisz hasło.").wait_for()
+    dodaj(d, "Stare", "nie-to-1")
+    d.locator(".hasla").get_by_text("Stare").wait_for()
+    assert d.get_by_label("Nowe hasło").last.input_value() == ""
+    s.p.keyboard.press("Escape")
+    # żadne nie pasuje: dopiero wtedy pytanie, z wyjaśnieniem
+    s.wiersz("tajne.szw").dblclick()
+    s.dialog().get_by_text("żadne z haseł domyślnych nie pasuje").wait_for()
+    s.p.keyboard.press("Escape")
+    s.czekaj("!document.querySelector('dialog[open]')")
+    d = okno()
+    d.locator(".hasla").get_by_text("Stare").wait_for()
+    dodaj(d, "", "tajne123")
+    d.get_by_text("Hasło 2").wait_for()
+    dodaj(d, "powtórka", "tajne123")
+    d.get_by_text("już jest na liście").wait_for()
+    # podgląd na żądanie, w spisie samych haseł nie ma
+    d.get_by_label("Pokaż hasło: Hasło 2").click()
+    s.czekaj("[...document.querySelectorAll('.hasla input')].some(x => !x.hidden && x.value === 'tajne123')")
+    s.zrzut("14f_hasla_domyslne")
+    d.get_by_label("Pokaż hasło: Hasło 2").click()
+    s.czekaj("[...document.querySelectorAll('.hasla input')].every(x => x.hidden && !x.value)")
+    s.p.set_viewport_size({"width": 640, "height": 420})
+    m = s.p.evaluate("(() => { const d = document.querySelector('dialog'), r = d.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight && d.querySelector('.zakladki').scrollWidth <= d.querySelector('.zakladki').clientWidth + 1; })()")
+    s.zrzut("14g_hasla_waskie")
+    assert m, "okno haseł nie mieści się w wąskim oknie"
+    s.p.set_viewport_size({"width": 1240, "height": 780})
+    s.p.keyboard.press("Escape")
+    # pasujące: archiwum otwiera się i rozpakowuje bez pytania, karta mówi którym hasłem
+    s.p.evaluate("Atrapa.predkosc = 400")
+    s.wiersz("tajne.szw").dblclick()
+    s.wiersz("dokumenty").wait_for()
+    s.p.click("[data-akcja=rozpakuj]")
+    s.dialog().get_by_role("button", name="Rozpakuj", exact=True).click()
+    s.p.get_by_text("Otwarte hasłem domyślnym „Hasło 2”.").wait_for()
+    assert not s.polecenia("rozpakuj")[-1].get("haslo") and "tajne123" not in s.p.evaluate("JSON.stringify(localStorage)")
+    d = okno()
+    d.get_by_label("Usuń z listy: Hasło 2").click()
+    s.dialog().get_by_role("button", name="Usuń hasło").click()
+    s.czekaj("document.querySelectorAll('.hasla li').length === 1")
+
+
+@test
 def drzewo_i_klucze(s):
     d = s.p.get_by_role("tree", name="Foldery")
     d.get_by_text("Dane (D:)").dblclick()
@@ -654,6 +733,9 @@ def przeciaganie_na_zewnatrz(s):
 def animacje_stoja_gdy_zasloniete(s):
     s.p.evaluate("Atrapa.bieg = 3")
     s.czekaj("document.querySelector('#bieg-nazwa').textContent === 'Sprint'")
+    # przy postaci tylko nazwa biegu i procent, bez opisu powodu
+    assert s.p.inner_text(".bieg").strip() == "Sprint 72%", s.p.inner_text(".bieg")
+    s.zrzut("40_bieg")
     ile = "document.getAnimations().filter(a => a.playState === 'running').length"
     assert s.p.evaluate(ile) > 0
     s.p.evaluate("Atrapa.emituj('widocznosc', false)")
@@ -761,6 +843,7 @@ def harmonogram_nowe_zadanie(s):
     d = s.dialog()
     d.get_by_label("Nazwa zadania").wait_for()
     s.czekaj("() => [...document.querySelectorAll('dialog input')].some(x => x.value === 'Umowy')")
+    d.locator(".podsumowanie b").first.wait_for()
     s.zrzut("harmonogram_termin")
     d.get_by_text("Co miesiąc", exact=True).click()
     d.get_by_label("Dzień miesiąca").select_option("31")
@@ -841,12 +924,14 @@ def funkcje_pomocnicze(s):
         cele: r.cele(['D:\\\\a\\\\x.zip', 'D:\\\\b\\\\x.7z'], { wspolny: true, folder: 'E:\\\\', podfolder: true }),
         hasla: ['', 'haslo123', 'Qwerty12345!', 'aaaaaaaaaaaaaaaa', 'P@ssw0rd2024', 'k7#Vq9!xZr2$Lm5p', 'zielony rower tańczy nad stawem'].map(x => h.ocenHaslo(x).ocena),
         nazwy: ['', 'con', 'a:b', 'ok.', 'dobra nazwa'].map(x => !!p.bladNazwy(x)),
+        kon: [[60, 14], [3600 * 11, 14], [3600 * 60, 14], [5, 9]].map(([n, g]) => p.godzinaZa(n, new Date(2026, 11, 25, g, 5))),
         szyfr: u.nazwijSzyfr('kaskada2'),
       };
     }""")
     n = lambda l: [x.replace("\xa0", " ").replace("\u202f", " ") for x in l]
     assert n(w["od"]) == ["1 plik", "2 pliki", "5 plików", "12 plików", "22 pliki", "112 plików", "1000 plików"], w["od"]
     assert w["cz"] == ["4–6 min", "40–65 s", "50 s–3 min", "<1 s", "2–2,5 godz.", "do 1 s"], w["cz"]
+    assert w["kon"] == ["ok. 14:06", "jutro ok. 1:05", "28.12 ok. 2:05", "ok. 9:05"], w["kon"]
     assert w["ba"] == ["0 B", "1,5 KB", "1 MB", "1,2–1,4 GB"], w["ba"]
     assert w["tomy"] == ["a.part1.rar", "b.7z.001", "c.part2.rar", "raport.2024", "x 2.zip"], w["tomy"]
     assert w["cele"] == ["E:\\x", "E:\\x (2)"], w["cele"]

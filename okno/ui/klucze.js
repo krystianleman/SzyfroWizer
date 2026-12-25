@@ -1,4 +1,4 @@
-// Klucze: nowy zestaw (prywatny i publiczny), zamki istniejącego archiwum, zmiana hasła, klucz tego komputera.
+// Klucze: nowy zestaw (prywatny i publiczny), zamki istniejącego archiwum, zmiana hasła, hasła domyślne, klucz tego komputera.
 import { el, ikona, przycisk, nazwaPliku, folderPliku, dymek, toSzw } from "./pomoc.js";
 import { Silnik, wywolaj } from "./most.js";
 import { okienko, pole, poleHasla, poleSciezki, polaDostepu, zakladki, zapytajO, FILTR_KLUCZE } from "./okienka.js";
@@ -211,8 +211,45 @@ function zamki(poczatkowe) {
   return el("div", { class: "zakladka" }, pole("Archiwum", plik.el), tresc);
 }
 
+/** Pula haseł, które program próbuje sam, zanim zapyta. */
+function haslaDomyslne() {
+  const lista = el("div", { "aria-live": "polite" });
+  const blad = el("p", { class: "blad-pola", role: "alert" });
+  const nazwa = el("input", { type: "text", maxlength: 60, spellcheck: false, autocomplete: "off", placeholder: "np. Archiwa z pracy" }), h = poleHasla();
+  const zrob = async (cmd) => {
+    blad.textContent = "";
+    try { rysuj(await Silnik.zapytaj(cmd)); return true; } catch (e) { blad.textContent = e.tekst || String(e); return false; }
+  };
+  const wiersz = (x) => {
+    const tajne = el("input", { type: "text", readOnly: true, hidden: true, "data-sekret": true, "aria-label": "Hasło: " + x.nazwa });
+    const oko = el("button", { type: "button", title: "Pokaż hasło", "aria-label": "Pokaż hasło: " + x.nazwa, "aria-pressed": "false", onclick: async () => {
+      if (tajne.hidden) {
+        try { tajne.value = (await Silnik.zapytaj({ cmd: "hasla_pokaz", hid: x.id })).haslo; } catch (e) { return (blad.textContent = e.tekst); }
+      } else tajne.value = "";
+      tajne.hidden = !tajne.hidden;
+      oko.setAttribute("aria-pressed", String(!tajne.hidden));
+    } }, ikona("oko"));
+    return el("li", {}, ikona("klodka"), el("span", { title: x.nazwa }, x.nazwa), tajne, oko,
+      el("button", { type: "button", title: "Usuń z listy", "aria-label": "Usuń z listy: " + x.nazwa, onclick: async () => {
+        if (await zapytajO("Usunąć hasło z listy?", [x.nazwa, "Program przestanie go próbować. Archiwa się nie zmienią, ale jeśli nie masz tego hasła zapisanego gdzie indziej, już ich nie otworzysz."], [["Anuluj", false], ["Usuń hasło", true, "glowny"]])) zrob({ cmd: "hasla_usun", hid: x.id });
+      } }, ikona("zamknij")));
+  };
+  const rysuj = ({ hasla }) => lista.replaceChildren(hasla.length ? el("ul", { class: "lista-plikow hasla", "aria-label": "Hasła domyślne" }, hasla.map(wiersz)) : el("p", { class: "pomoc" }, "Lista jest pusta, więc program od razu pyta o hasło."));
+  const dodaj = async () => {
+    if (!h.we.value) return (blad.textContent = "Wpisz hasło.");
+    if (await zrob({ cmd: "hasla_dodaj", nazwa: nazwa.value.trim(), haslo: h.we.value })) { nazwa.value = h.we.value = ""; nazwa.focus(); }
+  };
+  zrob({ cmd: "hasla_lista" });
+  return el("div", { class: "zakladka" },
+    el("p", {}, "Gdy otwierasz zaszyfrowane archiwum, program najpierw sam próbuje tych haseł. Pyta dopiero wtedy, gdy żadne nie pasuje."),
+    lista,
+    el("form", { class: "zakladka", onsubmit: (e) => { e.preventDefault(); dodaj(); } },
+      el("div", { class: "rzad" }, pole("Nazwa (nieobowiązkowa)", nazwa), pole("Nowe hasło", h.el)), blad, el("div", {}, el("button", { type: "submit", class: "przycisk glowny" }, "Dodaj hasło"))),
+    el("p", { class: "nota" }, "Hasła szyfruje Windows i odczyta je tylko to konto. Kto korzysta z Twojego konta, otworzy te archiwa bez pytania i może podejrzeć hasła na tej liście."));
+}
+
 export function oknoKluczy(archiwum = "") {
-  const a = formularzPary(null), b = zamki(archiwum), c = tenKomputer();
-  const zak = zakladki([["para", "Nowy zestaw kluczy", a], ["zamki", "Zamki archiwum", b], ["komputer", "Ten komputer", c]], archiwum ? "zamki" : "para");
-  okienko({ tytul: "Klucze", zawartosc: [zak.pasek, el("div", { class: "d-tresc stala" }, a, b, c)], dol: null });
+  const a = formularzPary(null), b = zamki(archiwum), c = tenKomputer(), h = haslaDomyslne();
+  const zak = zakladki([["para", "Nowy zestaw kluczy", a], ["zamki", "Zamki archiwum", b], ["hasla", "Hasła domyślne", h], ["komputer", "Ten komputer", c]], archiwum ? "zamki" : "para");
+  okienko({ tytul: "Klucze", zawartosc: [zak.pasek, el("div", { class: "d-tresc stala" }, a, b, h, c)], dol: null });
 }

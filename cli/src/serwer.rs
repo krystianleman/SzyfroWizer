@@ -1,4 +1,5 @@
 //! Tryb `serwer`: wiersze JSON na wejściu i wyjściu, wiele zadań naraz.
+use crate::czas::{Czas, Probka};
 use crate::kolejka;
 use crate::polecenia::{wykonaj, Pamiec, Polecenie};
 use rdzen::{Praca, ANULOWANO};
@@ -20,15 +21,15 @@ struct Zadanie {
 }
 #[derive(Default)]
 struct Pomiar {
-    etap: String,
+    /// początek całego zadania
     start: Option<Instant>,
+    czas: Czas,
+    etap: String,
     kiedy: Option<Instant>,
     bylo: u64,
     szybkosc: f64,
     dysk: u64,
     cpu: u64,
-    /// sekundy kompresji: test trwa podobnie przy poziomach 10-12
-    kompresja: f64,
 }
 #[derive(Default)]
 struct Kolejka {
@@ -191,10 +192,11 @@ impl Serwer {
                 wypisz(v);
             }
         }
+        let stan = self.reg.stan();
         let mut wiersze = vec![];
         let mut k = self.k.lock().unwrap();
         for z in k.trwaja.values_mut().filter(|z| ciezkie(&z.p.cmd)) {
-            wiersze.push(postep(z));
+            wiersze.push(postep(z, &stan));
         }
         if nr % 4 == 0 {
             for z in &k.czekaja {
@@ -211,20 +213,27 @@ impl Serwer {
     }
 }
 
-fn postep(z: &mut Zadanie) -> Value {
+fn postep(z: &mut Zadanie, stan: &regulator::Stan) -> Value {
     let (po, m) = (&z.praca.postep, &mut z.pomiar);
     let (etap, plik) = po.opis();
     let (zr, wsz) = (po.zrobione.load(Relaxed), po.wszystko.load(Relaxed));
     let teraz = Instant::now();
-    if z.praca.st.czeka_na_pamiec() {
+    let start = *m.start.get_or_insert(teraz);
+    let czeka = z.praca.st.czeka_na_pamiec();
+    let zostalo = m.czas.licz(
+        Probka {
+            teraz: (teraz - start).as_secs_f64(), etap: etap.clone(), zrobione: zr, wszystko: wsz, wynik: po.wynik.load(Relaxed), zapisane: po.zapisane.load(Relaxed),
+            stoi: czeka || z.praca.st.wstrzymane(), cpu: po.czas_cpu.load(Relaxed) as f64 / 1e6, liczylo: po.liczylo.load(Relaxed),
+            ram_wolny: stan.ram_wolny, ram_calosc: stan.ram_calosc,
+        },
+        po.plan(),
+    );
+    if czeka {
         m.kiedy = None;
         return json!({"typ": "czeka", "id": z.p.id, "powod": "czeka na wolną pamięć"});
     }
     if etap != m.etap {
-        if m.etap == "Kompresja" {
-            m.kompresja = m.start.map_or(0.0, |s| s.elapsed().as_secs_f64());
-        }
-        *m = Pomiar { etap: etap.clone(), start: Some(teraz), kompresja: m.kompresja, ..Default::default() };
+        (m.etap, m.kiedy, m.szybkosc) = (etap.clone(), None, 0.0);
     }
     let (dysk, cpu) = (po.czas_dysku.load(Relaxed), po.czas_cpu.load(Relaxed));
     if let Some(k) = m.kiedy.filter(|_| !z.praca.st.wstrzymane()) {
@@ -237,19 +246,10 @@ fn postep(z: &mut Zadanie) -> Value {
     (m.kiedy, m.bylo, m.dysk, m.cpu) = (Some(teraz), zr, dysk, cpu);
     let mut w = json!({"typ": "postep", "id": z.p.id, "etap": etap, "zrobione": zr.min(wsz.max(zr)), "wszystko": wsz, "szybkosc": m.szybkosc,
         "waskie": waskie, "plik": plik, "wynik_dotad": po.wynik.load(Relaxed)});
-    let bieg = m.start.map_or(0.0, |s| s.elapsed().as_secs_f64());
-    if zr > 0 && bieg > 1.0 && wsz > 0 {
-        // średnia z całego etapu jest spokojniejsza, bieżąca szybciej widzi zmiany
-        let v = (zr as f64 / bieg + m.szybkosc) / 2.0;
-        let mut s = wsz.saturating_sub(zr) as f64 / v.max(1.0);
-        if etap == "Kompresja" && z.p.test_po && z.p.cmd == "spakuj" {
-            let calosc = bieg + s;
-            s += calosc * if z.p.poziom >= 10 { 1.0 } else if z.p.poziom >= 4 { 0.1 } else { 0.5 };
-        } else if etap == "Dane naprawcze" && z.p.test_po {
-            s += m.kompresja * if z.p.poziom >= 10 { 1.0 } else { 0.1 };
-        }
-        w["zostalo_min"] = json!(s * 0.85);
-        w["zostalo_max"] = json!(s * 1.3 + 1.0);
+    // razem z przerwami, tak jak czas podany po zakończeniu
+    w["trwa"] = json!((teraz - start).as_secs_f64());
+    if let Some(s) = zostalo {
+        w["zostalo"] = json!(s);
     }
     w
 }

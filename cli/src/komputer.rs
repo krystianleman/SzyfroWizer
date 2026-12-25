@@ -54,9 +54,19 @@ pub struct Stan {
     pub niepewny: bool,
 }
 
-fn plik() -> Wynik<PathBuf> {
+/// Plik w danych użytkownika, poza folderem programu.
+pub fn plik_danych(nazwa: &str) -> Wynik<PathBuf> {
     let f = std::env::var_os("SZW_DANE").map(PathBuf::from).or_else(|| std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("SzyfroWizer")));
-    Ok(f.ok_or("Windows nie podał folderu danych użytkownika")?.join("klucze_komputera.json"))
+    Ok(f.ok_or("Windows nie podał folderu danych użytkownika")?.join(nazwa))
+}
+fn plik() -> Wynik<PathBuf> {
+    plik_danych("klucze_komputera.json")
+}
+/// Podmienia plik dopiero po pełnym zapisie nowego.
+pub fn podmien(p: &std::path::Path, b: &[u8]) -> std::io::Result<()> {
+    let tmp = p.with_extension("nowy");
+    std::fs::File::create(&tmp).and_then(|mut x| std::io::Write::write_all(&mut x, b).and_then(|_| x.sync_all()))?;
+    std::fs::rename(&tmp, p)
 }
 fn czytaj() -> Wynik<Spis> {
     let p = plik()?;
@@ -92,10 +102,7 @@ fn zmien<T>(f: impl FnOnce(&mut Spis) -> Wynik<T>) -> Wynik<T> {
     blokada.lock().map_err(zle)?;
     let mut s = czytaj()?;
     let w = f(&mut s)?;
-    let tmp = p.with_extension("nowy");
-    let b = serde_json::to_vec_pretty(&s).map_err(|e| e.to_string())?;
-    std::fs::File::create(&tmp).and_then(|mut x| std::io::Write::write_all(&mut x, &b).and_then(|_| x.sync_all())).map_err(zle)?;
-    std::fs::rename(&tmp, &p).map_err(zle)?;
+    podmien(&p, &serde_json::to_vec_pretty(&s).map_err(|e| e.to_string())?).map_err(zle)?;
     Ok(w)
 }
 

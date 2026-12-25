@@ -324,6 +324,10 @@ impl Krypto {
     pub fn jest_czym_otworzyc(&self, d: &Dostep) -> bool {
         !d.pusty() || self.zamki.iter().any(|z| z.sam(d))
     }
+    /// Czy samo hasło, bez pliku-klucza, może coś otworzyć.
+    pub fn na_samo_haslo(&self) -> bool {
+        self.zamki.iter().any(|z| matches!(z, Zamek::Haslo { plik_klucz: false, .. }))
+    }
     /// Każdy otworzy to archiwum, więc szyfrowanie go nie chroni.
     pub fn otwarte(&self) -> bool {
         self.zamki.iter().any(|z| matches!(z, Zamek::Otwarty { .. }))

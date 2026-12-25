@@ -2,7 +2,7 @@
 
 use crate::odbior::Odbior;
 use crate::spis::{Czytacz, Postep, Spis};
-use crate::{sciezki, system, Wpis, Wynik, BRAK_HASLA, ZLE_HASLO};
+use crate::{sciezki, system, Proba, Wpis, Wynik, BRAK_HASLA, ZLE_HASLO};
 use sevenz_rust2::encoder_options::{AesEncoderOptions, Lzma2Options};
 use sevenz_rust2::{
     Archive, ArchiveEntry, ArchiveWriter, BlockDecoder, EncoderConfiguration, EncoderMethod, Error, NtTime, Password,
@@ -86,6 +86,20 @@ pub fn lista(plik: &Path, haslo: Option<&str>) -> Wynik<Vec<Wpis>> {
             zaszyfrowany: e.has_stream && o.archiwum.is_file_encrypted(i),
         })
         .collect())
+}
+
+/// Pierwszy plik bloku, bo do dalszych trzeba rozpakować wszystko przed nimi.
+pub fn do_proby(plik: &Path, haslo: &str) -> Wynik<Option<Proba>> {
+    let a = otworz(plik, Some(haslo))?;
+    // odszyfrowany spis potwierdza hasło
+    if a.pewne {
+        return Ok(None);
+    }
+    let a = a.archiwum;
+    let pierwsze = a.stream_map.block_first_file_index.iter().zip(&a.blocks);
+    let naj = pierwsze.filter(|(i, _)| a.is_file_encrypted(**i)).filter_map(|(i, b)| a.files.get(*i).filter(|e| !dowiazanie(e)).map(|e| (e, b))).min_by_key(|(e, _)| e.size);
+    let kopia = |b: &sevenz_rust2::Block| b.coders.iter().all(|c| [EncoderMethod::ID_COPY, EncoderMethod::ID_AES256_SHA256].contains(&c.encoder_method_id()));
+    Ok(naj.map(|(e, b)| Proba { nazwa: sciezki::ujednolic(&e.name), wczesnie: !kopia(b) }))
 }
 
 pub fn przejdz(plik: &Path, haslo: Option<&str>, odb: &mut Odbior) -> Wynik<()> {

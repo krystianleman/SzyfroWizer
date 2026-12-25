@@ -5,7 +5,7 @@
 //! nazwami i kolizjami zajmuje się `Odbior`. Dzięki temu UnRAR sam nie dotyka dysku.
 
 use crate::odbior::{Odbior, Pisarz};
-use crate::{sciezki, system, Wpis, Wynik, ANULOWANO, BRAK_HASLA, ZLE_HASLO};
+use crate::{sciezki, system, Proba, Wpis, Wynik, ANULOWANO, BRAK_HASLA, ZLE_HASLO};
 use std::ffi::c_int;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -307,6 +307,25 @@ pub fn lista(plik: &Path, haslo: Option<&str>) -> Wynik<Vec<Wpis>> {
         });
     }
     Ok(wynik)
+}
+
+/// Najmniejszy zaszyfrowany plik, a w archiwum ciągłym pierwszy, bo dalsze zależą od niego.
+pub fn do_proby(plik: &Path, haslo: &str) -> Wynik<Option<Proba>> {
+    let pierwsza = pierwsza_czesc(plik);
+    let mut m = most(Some(haslo), None);
+    let mut a = Archiwum::otworz(&pierwsza, rar::RAR_OM_LIST, &mut m)?;
+    let ciagle = a.flagi & rar::ROADF_SOLID != 0;
+    let mut naj: Option<Dane> = None;
+    while let Some(d) = a.naglowek()? {
+        a.wykonaj(rar::RAR_SKIP, false)?;
+        if d.zaszyfrowany() && !d.folder() && d.dowiazanie == 0 && d.spakowany > 0 && naj.as_ref().is_none_or(|n| !ciagle && d.spakowany < n.spakowany) {
+            naj = Some(d);
+        }
+    }
+    // RAR 5 ma w nagłówku kontrolę hasła, starszy tylko sumę na końcu pliku
+    let mut b = [0u8; 7];
+    let piatka = std::fs::File::open(sciezki::dluga(&pierwsza)).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut b)).is_ok() && b[6] == 1;
+    Ok(naj.map(|d| Proba { nazwa: d.nazwa, wczesnie: piatka }))
 }
 
 pub fn przejdz(plik: &Path, haslo: Option<&str>, odb: &mut Odbior) -> Wynik<()> {

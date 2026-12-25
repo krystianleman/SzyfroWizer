@@ -31,6 +31,8 @@ struct Flagi {
     pauza: AtomicBool,
     anuluj: AtomicBool,
     czeka: AtomicU32,
+    /// zadanie choć raz stało: pauza albo czekanie na pamięć
+    stalo: AtomicBool,
     rodzic: Option<Sterowanie>,
 }
 
@@ -44,6 +46,7 @@ impl Sterowanie {
         Sterowanie(Arc::new(Flagi { rodzic: Some(self.clone()), ..Default::default() }))
     }
     pub fn pauzuj(&self) {
+        self.0.stalo.store(true, Relaxed);
         self.0.pauza.store(true, Release)
     }
     pub fn wznow(&self) {
@@ -62,8 +65,12 @@ impl Sterowanie {
     pub fn czeka_na_pamiec(&self) -> bool {
         self.0.czeka.load(Relaxed) > 0
     }
+    pub fn stalo(&self) -> bool {
+        self.0.stalo.load(Relaxed)
+    }
     fn zmien_czekajacych(&self, wiecej: bool) {
         if wiecej {
+            self.0.stalo.store(true, Relaxed);
             self.0.czeka.fetch_add(1, Relaxed);
         } else {
             self.0.czeka.fetch_sub(1, Relaxed);

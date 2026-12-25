@@ -1,12 +1,16 @@
 //! Wykonanie jednego polecenia; wspólne dla wiersza poleceń i serwera okna.
+use crate::hasla::{self, Proba};
 use obce::{Format, Kolizja};
 use rdzen::format::Archiwum;
 use rdzen::prognoza::{self, Korekta};
-use rdzen::{blad, naprawa, pakuj, rozpakuj, Praca, Wynik, ANULOWANO};
+use rdzen::dysk::Szybkosc;
+use rdzen::{blad, naprawa, pakuj, rozpakuj, Plan, Praca, Wynik, ANULOWANO};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::Instant;
 use szyfry::{czytaj_kaskade, Dostep, Kdf, KluczPrywatny, KluczPubliczny, Krypto, NowyZamek};
 
 #[derive(Deserialize, Clone)]
@@ -57,6 +61,8 @@ pub struct Polecenie {
     pub hid: String,
     pub wpis: Option<Value>,
     pub zachowaj_haslo: bool,
+    /// nazwa hasła domyślnego
+    pub nazwa: String,
 }
 impl Default for Polecenie {
     fn default() -> Self {
@@ -67,7 +73,7 @@ impl Default for Polecenie {
             haslo_klucza: s(), bez_hasla: s(), ukryj_nazwy: true, slownik_mb: 0, watki: 0, ram_mb: 0, test_po: true, czesci_mb: 0, wybrane: None,
             kolizja: "nazwa".into(), po_sukcesie: s(), grupa: s(), grupa_ile: 0, nowe_haslo: s(), nowy_klucz: s(), nr: 0, prywatny: s(), odcisk: s(),
             ids: vec![], rozszerzenia: vec![], wlacz: true, okno_exe: s(),
-            hid: s(), wpis: None, zachowaj_haslo: false,
+            hid: s(), wpis: None, zachowaj_haslo: false, nazwa: s(),
         }
     }
 }
@@ -192,25 +198,62 @@ pub struct Pamiec {
     pub korekta: Mutex<Korekta>,
     plik: Option<PathBuf>,
     /// ostatnia prognoza: wejście i środki przedziałów czasu
-    ostatnia: Mutex<Option<(Vec<String>, String, Vec<f64>)>>,
+    ostatnia: Mutex<Option<(Vec<String>, String, Vec<Option<f64>>)>>,
+    /// zmierzone dyski docelowe
+    dyski: Mutex<HashMap<String, (Instant, Szybkosc)>>,
 }
 impl Pamiec {
     pub fn wczytaj() -> Pamiec {
         let plik = std::env::current_exe().ok().map(|p| p.with_file_name("szw_pomiary.json"));
         let k = plik.as_ref().and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice::<Korekta>(&b).ok()).filter(|k| k.poprawna());
-        Pamiec { korekta: Mutex::new(k.unwrap_or_default()), plik, ostatnia: Mutex::new(None) }
+        Pamiec { korekta: Mutex::new(k.unwrap_or_default()), plik, ostatnia: Mutex::new(None), dyski: Mutex::default() }
     }
     fn klucz(p: &Polecenie) -> String {
-        format!("{}|{}|{}", p.naprawa, p.szyfr, p.wnetrze)
+        let dysk = rdzen::dysk::wolumin(Path::new(&p.cel)).unwrap_or_default();
+        format!("{}|{}|{}|{dysk}", p.naprawa, p.szyfr, p.wnetrze)
     }
-    fn naucz(&self, p: &Polecenie, w: &pakuj::Podsumowanie) {
+    /// Szybkość dysku, na którym powstanie `cel`. Pomiar trwa ok. sekundy, więc wynik służy przez kwadrans.
+    fn dysk(&self, cel: &str) -> Option<Szybkosc> {
+        if cel.is_empty() {
+            return None;
+        }
+        let w = rdzen::dysk::wolumin(Path::new(cel))?;
+        // blokada na czas pomiaru: dwa pomiary naraz zaniżyłyby sobie wynik
+        let mut d = self.dyski.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, s)) = d.get(&w).filter(|x| x.0.elapsed().as_secs() < 900) {
+            return Some(*s);
+        }
+        let s = rdzen::dysk::zmierz(Path::new(cel))?;
+        d.insert(w, (Instant::now(), s));
+        Some(s)
+    }
+    /// Zapowiada etapy pakowania, żeby od początku było wiadomo, ile zostało.
+    fn zaplanuj(&self, p: &Polecenie, pr: &Praca) {
+        let szw = p.format == "szw";
+        // małe zadanie skończy się szybciej niż pomiar
+        let duze = || pakuj::zbierz(&p.wejscia(), &[]).is_ok_and(|w| w.0.iter().map(|x| x.rozm).sum::<u64>() >= 256 << 20);
+        pr.postep.etap("Skanowanie", 0);
+        let dysk = if duze() { self.dysk(&p.cel) } else { None };
+        let udzial_testu = match (p.format.as_str(), p.poziom) {
+            ("szw", 0 | 10..) => 1.0,
+            ("szw", 1..=3) => 0.5,
+            ("szw", _) => 0.1,
+            ("tar", _) | (_, 0) => 0.5,
+            ("tar.bz2", _) => 0.4,
+            ("7z" | "tar.xz", _) => 0.08,
+            _ => 0.2,
+        };
+        pr.postep.ustaw_plan(Plan { naprawa: if szw { p.naprawa } else { 0 }, test_po: p.test_po, czesci: if szw { p.czesci_mb << 20 } else { 0 }, udzial_testu, na_zapas: format(&p.format).map_or(0, |f| obce::na_zapas(f, p.poziom)), dysk });
+    }
+    fn naucz(&self, p: &Polecenie, w: &pakuj::Podsumowanie, pr: &Praca) {
         let o = self.ostatnia.lock().unwrap().take();
         let Some((_, _, s)) = o.filter(|o| o.0 == p.wejscie && o.1 == Self::klucz(p) && p.slownik_mb == 0 && p.watki == 0) else { return };
         // krótkie zadania mierzą głównie start programu, nie szybkość
-        if w.sekundy < 1.0 || !p.test_po {
+        // a przerwane pauzą albo czekaniem na pamięć mierzą przerwę
+        if w.sekundy < 1.0 || !p.test_po || pr.st.stalo() {
             return;
         }
-        let c = s[p.poziom.min(12) as usize];
+        let Some(c) = s[p.poziom.min(12) as usize] else { return };
         let mut k = self.korekta.lock().unwrap();
         k.ucz(p.poziom, w.sekundy / c);
         if let (Some(f), Ok(j)) = (&self.plik, serde_json::to_vec(&*k)) {
@@ -264,14 +307,20 @@ fn spakuj_obcy(p: &Polecenie, pr: &Praca) -> Wynik<Value> {
         return blad("nie ma czego pakować");
     }
     let _ram = pr.reg.rezerwuj(700 << 20, &pr.st).ok_or(ANULOWANO)?;
+    // dawne archiwum zastępujemy dopiero sprawdzonym nowym
+    let tmp = pakuj::tymczasowy(&cel);
+    let mut kiedy = std::time::Instant::now();
     let mut krok = |n: u64, plik: &str| {
         pr.postep.zrobione.store(n, std::sync::atomic::Ordering::Relaxed);
         pr.postep.plik(plik);
+        // rozmiar powstającego pliku: bez niego nie wiadomo, ile jest jeszcze do zapisania
+        if kiedy.elapsed().as_millis() > 500 {
+            kiedy = std::time::Instant::now();
+            pr.postep.wynik.store(std::fs::metadata(&tmp).map_or(0, |m| m.len()), std::sync::atomic::Ordering::Relaxed);
+        }
         pr.reg.bramka(&pr.st)
     };
     pr.postep.etap("Kompresja", przed);
-    // dawne archiwum zastępujemy dopiero sprawdzonym nowym
-    let tmp = pakuj::tymczasowy(&cel);
     let wynik = obce::spakuj(&tmp, f, &we, p.poziom.min(9), p.haslo(), &mut krok).and_then(|w| {
         if p.test_po {
             pr.postep.etap("Test", przed);
@@ -427,7 +476,26 @@ fn zrodla_do_kosza(p: &Polecenie, przed: &Zrodla, w: &Value, pr: &Praca) -> Wyni
     crate::system::do_kosza(&lista, "pliki źródłowe zostały na miejscu")
 }
 
+/// Otwieranie bez podanego hasła: najpierw hasła domyślne, a pytanie dopiero, gdy żadne nie pasuje.
+fn z_domyslnym(p: &Polecenie, pr: &Praca, pam: &Pamiec) -> Wynik<Value> {
+    match hasla::dobierz(p, pr)? {
+        Proba::Zbedna => wykonaj_z(p, pr, pam),
+        Proba::Trafione { nazwa, haslo } => {
+            let mut w = wykonaj_z(&Polecenie { haslo, ..p.clone() }, pr, pam)?;
+            w["haslo_domyslne"] = nazwa.into();
+            Ok(w)
+        }
+        // zapis archiwum .szw da się sprawdzić także bez hasła
+        Proba::Zadne if p.cmd == "sprawdz" && to_szw(Path::new(&p.archiwum)) => wykonaj_z(p, pr, pam),
+        Proba::Zadne => blad("HASLO: żadne z haseł domyślnych nie pasuje do tego archiwum, podaj hasło"),
+    }
+}
+
 pub fn wykonaj(p: &Polecenie, pr: &Praca, pam: &Pamiec) -> Wynik<Value> {
+    if matches!(p.cmd.as_str(), "rozpakuj" | "odszyfruj" | "sprawdz" | "lista" | "info") { z_domyslnym(p, pr, pam) } else { wykonaj_z(p, pr, pam) }
+}
+
+fn wykonaj_z(p: &Polecenie, pr: &Praca, pam: &Pamiec) -> Wynik<Value> {
     let we = Path::new(&p.archiwum);
     match p.cmd.as_str() {
         "spakuj" | "zaszyfruj" => {
@@ -442,6 +510,7 @@ pub fn wykonaj(p: &Polecenie, pr: &Praca, pam: &Pamiec) -> Wynik<Value> {
             if p.cel.is_empty() {
                 return blad("podaj nazwę archiwum");
             }
+            pam.zaplanuj(&p, pr);
             // stan sprzed pakowania: późniejsza zmiana w źródłach zatrzyma ich usunięcie
             let przed = if p.po_sukcesie == "kosz" { Some(stan_zrodel(&p)?) } else { None };
             let dokoncz = |mut w: Value| {
@@ -460,7 +529,7 @@ pub fn wykonaj(p: &Polecenie, pr: &Praca, pam: &Pamiec) -> Wynik<Value> {
                 ukryj_nazwy: p.ukryj_nazwy, slownik_mb: p.slownik_mb, watki: p.watki, test_po: p.test_po, czesci_mb: p.czesci_mb,
             };
             let w = pakuj::pakuj(&p.wejscia(), Path::new(&p.cel), op, pr)?;
-            pam.naucz(&p, &w);
+            pam.naucz(&p, &w, pr);
             serde_json::to_value(w).map_err(|e| e.to_string()).map(dokoncz)
         }
         "rozpakuj" | "odszyfruj" => rozpakuj_dowolne(p, pr),
@@ -510,6 +579,10 @@ pub fn wykonaj(p: &Polecenie, pr: &Praca, pam: &Pamiec) -> Wynik<Value> {
             nowy_plik(&publ, &k.publiczny().zapisz())?;
             Ok(json!({"prywatny": pryw, "publiczny": publ, "odcisk": k.publiczny().odcisk()}))
         }
+        "hasla_lista" => hasla::lista(),
+        "hasla_dodaj" => hasla::dodaj(&p.nazwa, &p.haslo),
+        "hasla_usun" => hasla::usun(&p.hid),
+        "hasla_pokaz" => hasla::pokaz(&p.hid),
         "klucz_komputera" => stan_klucza(),
         "klucz_komputera_kopia" => {
             let cel = PathBuf::from(&p.prywatny).with_extension("szwklucz");
@@ -536,7 +609,7 @@ pub fn wykonaj(p: &Polecenie, pr: &Praca, pam: &Pamiec) -> Wynik<Value> {
             let kdf = if z_haslem { Some(Kdf::wybierz(&p.kdf, p.sila)?) } else { None };
             let op = prognoza::Opcje { naprawa: p.naprawa, warstwy: if p.szyfr.is_empty() { vec![] } else { czytaj_kaskade(&p.szyfr)? }, kdf, wnetrze: p.wnetrze, test_po: p.test_po, slownik_mb: p.slownik_mb };
             let kor = pam.korekta.lock().unwrap().clone();
-            let w = prognoza::licz(&p.wejscia(), &op, &kor, pr)?;
+            let w = prognoza::licz(&p.wejscia(), &op, &kor, pam.dysk(&p.cel), pr)?;
             let s = w.poziomy.iter().map(|x| x.srodek).collect();
             *pam.ostatnia.lock().unwrap() = Some((p.wejscie.clone(), Pamiec::klucz(p), s));
             serde_json::to_value(w).map_err(|e| e.to_string())

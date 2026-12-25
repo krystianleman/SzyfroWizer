@@ -452,3 +452,36 @@ fn rachunek_prognozy_jak_wzorzec() {
     k.ucz(6, 2.0);
     assert!(k.poprawna() && serde_json::from_str::<Korekta>(&serde_json::to_string(&k).unwrap()).unwrap().poprawna());
 }
+
+/// Szybki dysk nie zmienia czasu z rachunku, wolny wydłuża zapis i odczyt przy teście.
+#[test]
+fn prognoza_na_wolnym_dysku() {
+    use rdzen::dysk::Szybkosc;
+    use rdzen::prognoza::Srodek;
+    let s = Srodek { rozmiar: 20e9, czas: 100.0, test: 10.0, odczyt: 30.0, ..Default::default() };
+    let szybki = Szybkosc { zapis: 1e9, odczyt: 3e9 };
+    assert_eq!(s.na_dysku(&szybki, true, true), (100.0, 100.0));
+    let usb = Szybkosc { zapis: 20e6, odczyt: 40e6 };
+    let (z_pamieci, z_dysku) = s.na_dysku(&usb, false, true);
+    assert_eq!((z_pamieci, z_dysku), (1010.0, 1500.0));
+    let z_naprawa = s.na_dysku(&usb, true, true).1;
+    assert!(z_naprawa > 1940.0 && z_naprawa <= 2000.0, "{z_naprawa}");
+    assert_eq!(s.na_dysku(&usb, false, false).1, 1000.0);
+}
+
+/// Pomiar dysku: daje sensowne liczby, sprząta po sobie i nie tworzy folderów.
+#[test]
+fn pomiar_dysku() {
+    use rdzen::dysk::{wolumin, zmierz};
+    let f = folder("dysk");
+    let cel = f.join("nowy folder/jeszcze jeden/a.szw");
+    let s = zmierz(&cel).expect("pomiar na zwykłym dysku");
+    println!("zapis {:.0} MB/s, odczyt {:.0} MB/s", s.zapis / 1e6, s.odczyt / 1e6);
+    assert!(s.zapis > 1e6 && s.zapis < 2e10 && s.odczyt > 1e6 && s.odczyt < 4e10, "{s:?}");
+    assert_eq!(std::fs::read_dir(&f).unwrap().count(), 0, "plik pomiaru albo folder został");
+    assert!(wolumin(&cel).is_some() && wolumin(&cel) == wolumin(&f.join("b.szw")));
+    // dysk, którego nie ma, i zapis bez uprawnień to brak pomiaru, nie błąd
+    let brak = ('D'..='Z').rev().find(|l| !Path::new(&format!("{l}:\\")).exists()).unwrap();
+    assert!(zmierz(Path::new(&format!("{brak}:\\x\\a.szw"))).is_none());
+    std::fs::remove_dir_all(f).unwrap();
+}

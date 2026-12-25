@@ -320,6 +320,7 @@ fn zapisz_archiwum(tmp: &Path, pliki: &[Wejscie], mut pominiete: Vec<String>, op
             let poz = koniec.fetch_add(d.len() as u64, SeqCst);
             pr.postep.mierz(&pr.postep.czas_dysku, || pisz_od(&plik, &d, start as u64 + poz)).map_err(|e| io("błąd zapisu", tmp, e))?;
             pr.postep.wynik.fetch_add(d.len() as u64, Relaxed);
+            pr.postep.zapisane.fetch_add(rozm, Relaxed);
             let mut b = bloki.lock().unwrap();
             if b.len() <= z.nr as usize {
                 b.resize(z.nr as usize + 1, Blok::default());
@@ -452,6 +453,7 @@ fn czytaj_pliki(pliki: &[Wejscie], sk: &mut Skladacz, spis: &mut Vec<Plik>, pom:
                         }
                         // duplikaty nie trafią do kompresora, a rozbiór zmienia długość; postęp liczymy w bajtach wejścia
                         pr.postep.dodaj(sk.duplikaty - byly);
+                        pr.postep.zapisane.fetch_add(sk.duplikaty - byly, Relaxed);
                         pr.postep.wszystko.fetch_add((g.strumien.len() as u64).saturating_sub(g.rozm), Relaxed);
                         (wpis.rozm, wpis.skrot, wpis.przepis) = (g.rozm, g.skrot, g.przepis);
                     }
@@ -507,6 +509,7 @@ fn duzy(p: &Wejscie, sk: &mut Skladacz, spis: &mut Vec<Plik>, pom: &mut Vec<Stri
             let byly = sk.duplikaty;
             sk.dodaj(&b[poz..poz + dl], s, &mut wpis.zakresy)?;
             pr.postep.dodaj(sk.duplikaty - byly);
+            pr.postep.zapisane.fetch_add(sk.duplikaty - byly, Relaxed);
             poz += dl;
         }
         b.copy_within(poz..pelne, 0);

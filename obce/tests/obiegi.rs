@@ -2,7 +2,7 @@
 
 mod wspolne;
 
-use obce::{lista, rozpoznaj, spakuj, sprawdz, Format, Kolizja};
+use obce::{haslo_pasuje, lista, rozpoznaj, spakuj, sprawdz, Format, Kolizja};
 use std::fs;
 use wspolne::*;
 
@@ -123,6 +123,46 @@ fn zip_z_polskim_haslem() {
         assert_eq!(sprawdz(&r.p("b.zip"), Some("żółw"), &mut |_, _| true).unwrap().plikow, 1);
         assert!(sprawdz(&r.p("b.zip"), Some("żołw"), &mut |_, _| true).unwrap_err().starts_with("HASLO:"));
     }
+}
+
+/// Próba hasła: trafne pasuje, inne nie, niczego nie zapisuje i daje się przerwać.
+#[test]
+fn proba_hasla() {
+    let r = Roboczy::nowy("proba");
+    let zrodlo = r.p("zrodlo");
+    drzewo(&zrodlo);
+    for (f, n) in [(Format::Zip, "a.zip"), (Format::SiedemZ, "a.7z")] {
+        for poziom in [0, 5] {
+            let a = r.p(n);
+            let _ = fs::remove_file(&a);
+            spakuj(&a, f, &wejscie(&zrodlo), poziom, Some(HASLO), &mut |_, _| true).unwrap();
+            let przed = fs::read_dir(r.p("")).unwrap().count();
+            assert!(haslo_pasuje(&a, HASLO, &mut || true).unwrap(), "{n} {poziom}");
+            for zle in ["", "nie to", "Zażółć"] {
+                assert!(!haslo_pasuje(&a, zle, &mut || true).unwrap(), "{n} {poziom} {zle}");
+            }
+            assert_eq!(fs::read_dir(r.p("")).unwrap().count(), przed);
+        }
+    }
+    // archiwa z 7-Zipa: jawne nazwy w 7z, dawne szyfrowanie ZIP bez kontroli hasła w nagłówku
+    fs::write(r.p("los.bin"), szum(300_000, 7)).unwrap();
+    for (n, arg) in [("jawne.7z", &["-mhe=off"][..]), ("kopia.7z", &["-mhe=off", "-mx=0"]), ("ciagle.7z", &["-mhe=off", "-ms=on"]), ("stare.zip", &["-mem=ZipCrypto"]), ("stare0.zip", &["-mem=ZipCrypto", "-mx=0"])] {
+        let a = t(&r.p(n));
+        let mut arg_ = vec!["a", "-pabc123"];
+        arg_.extend(arg);
+        arg_.extend([a.as_str(), "zrodlo", "los.bin"]);
+        if !siedem(&arg_, &r.p("")) {
+            return;
+        }
+        assert!(haslo_pasuje(&r.p(n), "abc123", &mut || true).unwrap(), "{n}");
+        for i in 0..40 {
+            assert!(!haslo_pasuje(&r.p(n), &format!("zle{i}"), &mut || true).unwrap(), "{n} zle{i}");
+        }
+    }
+    let duze = r.p("duze.zip");
+    fs::write(r.p("d.bin"), szum(20_000_000, 3)).unwrap();
+    spakuj(&duze, Format::Zip, &[(r.p("d.bin"), "d.bin".into())], 1, Some(HASLO), &mut |_, _| true).unwrap();
+    assert_eq!(haslo_pasuje(&duze, HASLO, &mut || false).unwrap_err(), obce::ANULOWANO);
 }
 
 #[test]

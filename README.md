@@ -18,6 +18,8 @@ SzyfroWizer to archiwizer w stylu 7-Zipa, który oprócz pakowania porządnie sz
 - *Tylko ten komputer*: program sam tworzy klucz i trzyma go pod ochroną Windows. Archiwa otwierają się bez pytania na Twoim koncie, a na innym komputerze potrzebna jest kopia klucza. Zapisz ją od razu (Klucze → Ten komputer), bo bez niej awaria dysku zamknie te archiwa na zawsze. Wczytana kopia tylko otwiera archiwa; po przenosinach wybierz przy niej „Używaj do nowych archiwów”. W każdej chwili możesz utworzyć nowy własny klucz, a stare zostaną i nadal będą otwierać swoje archiwa.
 - *Każdy, kto ma SzyfroWizera*: wygoda, a nie ochrona. Klucz leży w samym archiwum, więc nie używaj tego do poufnych plików.
 
+**Hasła domyślne.** Dodaj hasła, których używasz najczęściej (Klucze → Hasła domyślne), a program sam wypróbuje je przy otwieraniu archiwów SZW, ZIP, 7z i RAR. Pyta o hasło dopiero wtedy, gdy żadne nie pasuje. Listę szyfruje Windows i odczyta ją tylko Twoje konto, ale każdy, kto z tego konta korzysta, otworzy te archiwa bez pytania i może podejrzeć hasła.
+
 **Naprawa.** Do archiwum można dołożyć dane naprawcze (3, 10 lub 25%). Gdy dysk lub pendrive uszkodzi część pliku, program odtworzy ją z zapasu.
 
 **Automatyczne kopie.** Codziennie, co tydzień albo co miesiąc, także przy zamkniętym oknie. Nowe archiwum zastępuje stare dopiero wtedy, gdy przejdzie test odczytu. Może też trzymać kilka ostatnich wersji.
@@ -27,6 +29,8 @@ SzyfroWizer to archiwizer w stylu 7-Zipa, który oprócz pakowania porządnie sz
 **Porządek po pakowaniu.** Na życzenie program przenosi pliki źródłowe do Kosza, ale dopiero po udanym teście odczytu i tylko wtedy, gdy w archiwum jest dokładnie to, co leży na dysku. Opcja jest za każdym razem wyłączona, dopóki jej nie zaznaczysz (zakładka Cel).
 
 **Zadania pod kontrolą.** Zadania są na dole okna. Każde zadanie ma własne przyciski Pauza i Anuluj. Wstrzymane oddaje procesor pozostałym, a anulowane nie zostawia po sobie niedokończonych plików.
+
+**Czas do końca.** Na karcie widać, ile zadanie już trwa, ile zostało i o której się skończy. Program liczy wszystkie etapy, także dane naprawcze, test odczytu i podział na części, a przed pakowaniem krótko mierzy dysk docelowy. Dzięki temu uwzględnia wolny dysk USB, a pauza nie psuje rachunku.
 
 **Spokój dla komputera.** Regulator pilnuje procesora i pamięci. Gdy uruchomisz coś innego, SzyfroWizer zwalnia.
 
@@ -43,7 +47,7 @@ Archiwum `.szw` otworzy tylko SzyfroWizer. Do wysłania komuś innemu wybierz ZI
 
 ![Pięć biegów Paczka](obrazy/paczek.png)
 
-Paczek pokazuje, ile mocy program właśnie dostaje: drzemka, ślimak, spacer, sprint i rakieta. Obok zawsze jest powód, na przykład „przeglądarka używa procesora”.
+Paczek pokazuje, ile mocy program właśnie dostaje: drzemka, ślimak, spacer, sprint i rakieta.
 
 ## Jak wygląda
 
@@ -59,8 +63,8 @@ Zrzuty pokazują interfejs z przykładowymi danymi.
 
 Na stronie [wydań](../../releases/latest) są dwie wersje tego samego programu:
 
-- **Instalator** `SzyfroWizer_1.03_instalator.exe`. Instaluje program dla bieżącego użytkownika, bez uprawnień administratora. W trakcie wybierasz, które archiwa mają się otwierać w SzyfroWizerze (SZW, ZIP, 7z, RAR, TAR i pokrewne) i czy dodać polecenia do menu prawego przycisku. Odinstalowanie przywraca poprzednie programy.
-- **Wersja przenośna** `SzyfroWizer_1.03.zip`. Rozpakuj cały folder w miejsce, w którym możesz zapisywać, na przykład `D:\SzyfroWizer`, i uruchom `SzyfroWizer.exe`. Skojarzenia i menu włączysz w ustawieniach programu.
+- **Instalator** `SzyfroWizer_1.04_instalator.exe`. Instaluje program dla bieżącego użytkownika, bez uprawnień administratora. W trakcie wybierasz, które archiwa mają się otwierać w SzyfroWizerze (SZW, ZIP, 7z, RAR, TAR i pokrewne) i czy dodać polecenia do menu prawego przycisku. Odinstalowanie przywraca poprzednie programy.
+- **Wersja przenośna** `SzyfroWizer_1.04.zip`. Rozpakuj cały folder w miejsce, w którym możesz zapisywać, na przykład `D:\SzyfroWizer`, i uruchom `SzyfroWizer.exe`. Skojarzenia i menu włączysz w ustawieniach programu.
 
 Jeśli dane rozszerzenie ma już wybrany program, Windows poprosi o potwierdzenie zmiany przy otwieraniu pliku albo w Ustawieniach. Żaden program nie może tego zrobić za Ciebie.
 
@@ -79,7 +83,7 @@ nTX0iWYyMRj+GNrhadB+L5FgKtO6PBmP0bq6WKvO4SY=
 Najprostsza kontrola to porównanie sumy z trzecim wierszem tego pliku (PowerShell):
 
 ```powershell
-Get-FileHash SzyfroWizer_1.03_instalator.exe -Algorithm SHA256
+Get-FileHash SzyfroWizer_1.04_instalator.exe -Algorithm SHA256
 ```
 
 Pełne sprawdzenie podpisu (Python z biblioteką `cryptography`, oba pliki w jednym folderze; dla wersji przenośnej wpisz nazwy zip i `SzyfroWizer_podpis.txt`):
@@ -88,7 +92,7 @@ Pełne sprawdzenie podpisu (Python z biblioteką `cryptography`, oba pliki w jed
 import base64, hashlib
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
-plik, podpis_pliku = "SzyfroWizer_1.03_instalator.exe", "SzyfroWizer_instalator_podpis.txt"
+plik, podpis_pliku = "SzyfroWizer_1.04_instalator.exe", "SzyfroWizer_instalator_podpis.txt"
 klucz = "nTX0iWYyMRj+GNrhadB+L5FgKtO6PBmP0bq6WKvO4SY="
 wersja, _, suma, podpis = open(podpis_pliku, encoding="utf-8").read().split()
 sha = hashlib.sha256(open(plik, "rb").read()).hexdigest()
@@ -134,6 +138,8 @@ szw sprawdz kopia.szw
 szw napraw uszkodzona.szw naprawiona.szw
 ```
 
+Hasła domyślne działają także tutaj: `szw hasla-dodaj "Archiwa z pracy" --haslo -`, `szw hasla-lista`, `szw hasla-usun NR`.
+
 `--haslo -` pyta o hasło, zamiast zostawiać je w historii poleceń. Pełna lista: `szw --help`.
 
 ## Budowanie ze źródeł
@@ -146,7 +152,7 @@ cd okno\src-tauri
 cargo build --release
 ```
 
-Skopiuj `szw.exe` obok `SzyfroWizer.exe` i `WebView2Loader.dll`. Instalator składa Inno Setup 6: `ISCC /DWersja=1.03 /DProgram=FOLDER_PROGRAMU instalator\instalator.iss`. Testy silnika: `cargo test --release`. Porównania z 7-Zipem szukają go w `C:\Program Files\7-Zip`; inne miejsce poda zmienna `SZW_7ZIP`, a gdy programu nie ma, testy je pomijają.
+Skopiuj `szw.exe` obok `SzyfroWizer.exe` i `WebView2Loader.dll`. Instalator składa Inno Setup 6: `ISCC /DWersja=1.04 /DProgram=FOLDER_PROGRAMU instalator\instalator.iss`. Testy silnika: `cargo test --release`. Porównania z 7-Zipem szukają go w `C:\Program Files\7-Zip`; inne miejsce poda zmienna `SZW_7ZIP`, a gdy programu nie ma, testy je pomijają.
 
 | Folder | Co zawiera |
 |---|---|
@@ -171,4 +177,4 @@ Program powstał z pomocą Claude (Anthropic).
 
 ---
 
-**In English:** SzyfroWizer is a Windows archiver with a Polish interface: strong compression, authenticated encryption, repairable archives and scheduled backups. It creates SZW, ZIP, 7z and TAR archives and extracts RAR as well. The current version is 1.03.
+**In English:** SzyfroWizer is a Windows archiver with a Polish interface: strong compression, authenticated encryption, repairable archives and scheduled backups. It creates SZW, ZIP, 7z and TAR archives and extracts RAR as well. The current version is 1.04.

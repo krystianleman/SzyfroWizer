@@ -56,6 +56,12 @@ export function czasOdDo(a, b) {
   if (x[1] !== y[1]) return x.join(" ") + "–" + y.join(" ");
   return x[0] === y[0] ? y.join(" ") : `${x[0]}–${y[0]} ${y[1]}`;
 }
+/** Godzina za `s` sekund: „ok. 18:42”, „jutro ok. 3:10” albo „27.12 ok. 3:10”. */
+export function godzinaZa(s, teraz = new Date()) {
+  const t = new Date(teraz.getTime() + s * 1000), dzien = (d, o = 0) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + o).getTime();
+  const kiedy = dzien(t) === dzien(teraz) ? "" : dzien(t) === dzien(teraz, 1) ? "jutro " : `${t.getDate()}.${String(t.getMonth() + 1).padStart(2, "0")} `;
+  return `${kiedy}ok. ${t.getHours()}:${String(t.getMinutes()).padStart(2, "0")}`;
+}
 const FORMAT_DATY = new Intl.DateTimeFormat("pl-PL", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
 export const data = (t) => (t ? FORMAT_DATY.format(t * 1000).replace(",", "") : "");
 /** odmiana(5, "plik", "pliki", "plików") -> "5 plików" */

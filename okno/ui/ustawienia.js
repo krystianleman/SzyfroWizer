@@ -166,7 +166,9 @@ export async function oknoPakowania(pliki, { rodzaj = "spakuj", ustawienia = nul
     dobrane.textContent = `Wybrany poziom ${w.poziom}.` + (w.pewne ? "" : tryb === "czas" ? " Może zabraknąć czasu." : " Może się nie zmieścić, to górna granica prognozy.");
   }
 
-  let zwlokaP = 0;
+  let zwlokaP = 0, dyskPrognozy = "";
+  /** Silnik mierzy dysk docelowy, więc prognoza zależy od litery dysku albo udziału sieciowego. */
+  const dyskCelu = () => folder.we.value.trim().match(/^([a-z]:\\|\\\\[^\\]+\\[^\\]+\\)/i)?.[0].toLowerCase() || "";
   function odswiezPrognoze(od = 0) {
     clearTimeout(zwlokaP);
     zwlokaP = setTimeout(pobierzPrognoze, od);
@@ -176,10 +178,11 @@ export async function oknoPakowania(pliki, { rodzaj = "spakuj", ustawienia = nul
     idPrognozy = null;
     if (obcy()) { prognoza = null; rysujTabele(); podsumuj(); return; }
     notaPrognozy.textContent = "Liczę prognozę na próbkach plików…";
-    podsumuj();
-    const p = Silnik.zapytaj({ cmd: "prognoza", wejscie, naprawa: u.naprawa, szyfr: u.szyfr, wnetrze: u.wnetrze && !szyfrowanie, test_po: u.test_po, slownik_mb: u.slownik_mb,
+    dyskPrognozy = dyskCelu();
+    const p = Silnik.zapytaj({ cmd: "prognoza", wejscie, cel: dyskPrognozy && sciezkaCelu(), naprawa: u.naprawa, szyfr: u.szyfr, wnetrze: u.wnetrze && !szyfrowanie, test_po: u.test_po, slownik_mb: u.slownik_mb,
       kdf: u.zamykanie === "haslo" || u.zamykanie === "oba" ? u.kdf : "", sila: u.sila });
     idPrognozy = p.id;
+    podsumuj();
     try {
       const w = await p;
       if (idPrognozy !== p.id) return;
@@ -287,7 +290,7 @@ export async function oknoPakowania(pliki, { rodzaj = "spakuj", ustawienia = nul
   // ---------- cel ----------
   const nazwa = el("input", { type: "text", spellcheck: false, autocomplete: "off", oninput: () => { nazwaRuszona = true; podsumuj(); } });
   const folder = poleSciezki({ rodzaj: "folder", tytul: "Folder na archiwum" });
-  folder.we.addEventListener("input", () => podsumuj());
+  folder.we.addEventListener("input", () => { podsumuj(); if (dyskCelu() && dyskCelu() !== dyskPrognozy) odswiezPrognoze(600); });
   const formatEl = lista(FORMATY.map(([v, t]) => [v, t]), u.format, (v) => { u.format = v; zmianaFormatu(); });
   const CZESCI = [[0, "Bez podziału"], [100, "100 MB"], [700, "700 MB (płyta CD)"], [2000, "2000 MB"], [4000, "4000 MB (pendrive FAT32)"], [-1, "Inny rozmiar"]];
   const inny = el("input", { type: "number", min: 1, step: 1, "aria-label": "Rozmiar części w MB", placeholder: "MB", oninput: () => (u.czesci_mb = Math.max(0, Math.floor(+inny.value || 0))) });

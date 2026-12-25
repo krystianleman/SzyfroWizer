@@ -218,6 +218,8 @@ def test_serwer_zadania(f):
     assert any(w['typ'] == 'stan' and 0 <= w['bieg'] <= 4 for w in s.wsz)
     assert any(w['typ'] == 'postep' and w['etap'] == 'Kompresja' for w in s.wsz), 'brak postępu'
     assert any(w['typ'] == 'czeka' for w in s.wsz), 'brak informacji o kolejce'
+    pos = [w for w in s.wsz if w['typ'] == 'postep']
+    assert all(w['trwa'] >= 0 and w.get('zostalo', 0) >= 0 for w in pos) and any('zostalo' in w for w in pos), 'brak czasu do końca'
     # nieczytelny wiersz nie kładzie silnika
     s.p.stdin.write(b'to nie json\n\xff\xfe\n')
     s.p.stdin.flush()
@@ -228,9 +230,11 @@ def test_serwer_zadania(f):
     s.slij({'cmd': 'pauza', 'id': 'p'})
     time.sleep(1.5)
     a = [w['zrobione'] for w in s.wsz if w.get('id') == 'p' and w['typ'] == 'postep'][-1]
+    z = [w.get('zostalo') for w in s.wsz if w.get('id') == 'p' and w['typ'] == 'postep'][-1]
     time.sleep(1.5)
     b = [w['zrobione'] for w in s.wsz if w.get('id') == 'p' and w['typ'] == 'postep'][-1]
     assert a == b, 'pauza nie zatrzymuje'
+    assert z == [w.get('zostalo') for w in s.wsz if w.get('id') == 'p' and w['typ'] == 'postep'][-1], 'w pauzie czas do końca stoi'
     s.slij({'cmd': 'wznow', 'id': 'p'})
     s.czekaj(lambda w: w['typ'] == 'postep' and w.get('id') == 'p' and w['zrobione'] > b)
     s.slij({'cmd': 'anuluj', 'id': 'p'})
@@ -584,6 +588,73 @@ def test_bez_hasla(f):
     assert u(e, 'klucz-komputera')['ile'] == 1
     for n in range(4):
         u(e, 'lista', f / f'r{n}.szw')
+
+
+def test_hasla_domyslne(f):
+    d = dane(f / 'we')
+    wzor = odcisk(d)
+    env = {**os.environ, 'SZW_DANE': str(f / 'konto')}
+    def u(*a, ok=True):
+        r = subprocess.run([SZW, *map(str, a), '--json'], capture_output=True, creationflags=UKRYTE, timeout=300, env=env)
+        w = json.loads(r.stdout.decode('utf-8').strip().splitlines()[-1])
+        assert w['ok'] == ok, (a, w)
+        return w['wynik'] if ok else w
+    hasla = {'szw': 'Zażółć 1', 'jawny': 'drugie 2', '7z': 'trzecie 3', 'zip': 'czwarte 4'}
+    for n, dod in [('szw', []), ('jawny', ['--nazwy-jawne']), ('7z', ['--format', '7z']), ('zip', ['--format', 'zip'])]:
+        u('spakuj', f / f'a_{n}', d, '--haslo', hasla[n], '--sila', 0, '--poziom', 1, *dod)
+    # pusta pula: jak dotąd pytanie o hasło, a samo sprawdzanie nie tworzy plików w profilu
+    assert u('hasla-lista') == {'hasla': []}
+    assert u('rozpakuj', f / 'a_szw', f / 'nic', ok=False)['haslo']
+    assert not (f / 'konto').exists() and not (f / 'nic').exists()
+    # pula bez trafnego hasła: pytanie z wyjaśnieniem i nic w folderze docelowym
+    u('hasla-dodaj', 'Inne', '--haslo', 'nie to')
+    for n in hasla:
+        w = u('rozpakuj', f / f'a_{n}', f / 'nic', ok=False)
+        assert w['haslo'] and 'domyślnych' in w['blad'], w
+    assert not (f / 'nic').exists()
+    # dodawanie: nazwa własna albo nadana, bez pustych i powtórek
+    for n, h in hasla.items():
+        l = u('hasla-dodaj', *([n] if n != 'zip' else []), '--haslo', h)['hasla']
+    assert [x['nazwa'] for x in l] == ['Inne', 'szw', 'jawny', '7z', 'Hasło 5'] and all(set(x) == {'id', 'nazwa'} for x in l), l
+    u('hasla-dodaj', 'x', '--haslo', 'nie to', ok=False)
+    u('hasla-dodaj', 'x', '--haslo', '', ok=False)
+    # każdy format otwiera się sam, wynik mówi którym hasłem
+    for n in hasla:
+        a = f / f'a_{n}'
+        w = u('rozpakuj', a, f / f'wy_{n}')
+        assert odcisk(f / f'wy_{n}/we') == wzor and w['haslo_domyslne'] == ('Hasło 5' if n == 'zip' else n), w
+        assert u('sprawdz', a)['haslo_domyslne'] and u('lista', a)['wpisy']
+    # podane hasło jest używane dosłownie, pula nie zastępuje złego
+    assert u('rozpakuj', f / 'a_szw', f / 'nic', '--haslo', 'zle', ok=False)['haslo']
+    assert 'haslo_domyslne' not in u('rozpakuj', f / 'a_szw', f / 'wy2', '--haslo', hasla['szw'])
+    # zwykłe archiwum nie rusza puli
+    u('spakuj', f / 'b.szw', d, '--poziom', 1)
+    assert 'haslo_domyslne' not in u('rozpakuj', f / 'b.szw', f / 'wy3')
+    # archiwum na sam klucz: prośba o klucz jak dotąd, bez mowy o hasłach domyślnych
+    u('klucz-nowy', f / 'para.szwklucz')
+    u('spakuj', f / 'k.szw', d, '--poziom', 1, '--klucz', f / 'para.szwpub')
+    w = u('rozpakuj', f / 'k.szw', f / 'nic', ok=False)
+    assert w['haslo'] and 'domyślnych' not in w['blad'], w
+    # hasła nie leżą jawnie na dysku i nie wychodzą w spisie
+    for p in (f / 'konto').rglob('*'):
+        b = p.read_bytes() if p.is_file() else b''
+        assert not any(h.encode(k) in b for h in hasla.values() for k in ('utf-8', 'utf-16-le')), p
+    # usunięte hasło przestaje działać
+    u('hasla-usun', l[1]['id'])
+    u('hasla-usun', l[1]['id'], ok=False)
+    assert u('rozpakuj', f / 'a_szw', f / 'nic', ok=False)['haslo']
+    # serwer: podgląd jednego hasła, próby z etapem i zadanie bez pytania
+    s = Serwer(SZW_DANE=str(f / 'konto'))
+    assert s.zrob('p', 'hasla_pokaz', hid=l[2]['id'])['wynik'] == {'haslo': hasla['jawny']}
+    w = s.zrob('r', 'rozpakuj', archiwum=str(f / 'a_jawny'), cel=str(f / 'wy4'))
+    assert w['ok'] and w['wynik']['haslo_domyslne'] == 'jawny' and odcisk(f / 'wy4/we') == wzor, w
+    assert s.zamknij() == 0
+    # nieczytelna pula: błąd przy zmianie zamiast nadpisania, otwieranie pyta jak zwykle
+    p = f / 'konto/hasla_domyslne.dat'
+    p.write_bytes(p.read_bytes()[:50])
+    u('hasla-lista', ok=False)
+    u('hasla-dodaj', 'y', '--haslo', 'y', ok=False)
+    assert p.stat().st_size == 50 and u('lista', f / 'a_szw', ok=False)['haslo']
 
 
 if __name__ == '__main__':

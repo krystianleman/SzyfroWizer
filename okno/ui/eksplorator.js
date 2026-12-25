@@ -104,7 +104,7 @@ async function otworzArchiwum(plik, nr) {
         return true;
       } catch (e) {
         if (!e.haslo) throw e;
-        const p = await zapytajOHaslo(plik, { blad: dostep.haslo || dostep.klucz ? e.tekst : "" });
+        const p = await zapytajOHaslo(plik, { blad: dostep.haslo || dostep.klucz || /domyślnych/.test(e.tekst) ? e.tekst : "" });
         if (!p) return false;
         dostep = p.dostep;
       }

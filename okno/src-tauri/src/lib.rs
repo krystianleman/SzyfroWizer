@@ -241,6 +241,18 @@ fn komunikat_startu(blad: &str) {
         .show();
 }
 
+/// Tytuł okna z numerem jak w nazwie wydania: „1.0.3” z tauri.conf.json to 1.03.
+fn tytul(wersja: &str) -> String {
+    let (glowna, reszta) = wersja.split_once('.').unwrap_or((wersja, ""));
+    format!("SzyfroWizer {glowna}.{}", reszta.replace('.', ""))
+}
+
+#[test]
+fn numer_w_tytule_okna() {
+    assert_eq!(tytul("1.0.3"), "SzyfroWizer 1.03");
+    assert_eq!(tytul("1.1.0"), "SzyfroWizer 1.10");
+}
+
 pub fn uruchom() {
     let folder_programu = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_default();
     let kanal: Kanal = Arc::default();
@@ -281,7 +293,7 @@ pub fn uruchom() {
             zapisz_akcje(app.handle(), &argumenty, &std::env::current_dir().unwrap_or_default());
 
             let mut b = WebviewWindowBuilder::new(app, OKNO, WebviewUrl::default())
-                .title("SzyfroWizer")
+                .title(tytul(&app.package_info().version.to_string()))
                 .inner_size(1240.0, 780.0)
                 .min_inner_size(640.0, 420.0)
                 .center()

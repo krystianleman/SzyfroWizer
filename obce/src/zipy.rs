@@ -2,7 +2,7 @@
 
 use crate::odbior::Odbior;
 use crate::spis::{Czytacz, Postep, Spis};
-use crate::{sciezki, system, Wpis, Wynik, BRAK_HASLA, ZLE_HASLO};
+use crate::{sciezki, system, Proba, Wpis, Wynik, BRAK_HASLA, ZLE_HASLO};
 use std::cell::RefCell;
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, Write};
@@ -91,6 +91,19 @@ pub fn lista(plik: &Path) -> Wynik<Vec<Wpis>> {
             })
         })
         .collect()
+}
+
+/// Najmniejszy zaszyfrowany plik.
+pub fn do_proby(plik: &Path) -> Wynik<Option<Proba>> {
+    let mut a = otworz(plik)?;
+    let mut naj: Option<Dane> = None;
+    for i in 0..a.len() {
+        let d = dane(&mut a, i)?;
+        if d.zaszyfrowany && !d.folder && !d.dowiazanie && d.rozmiar > 0 && naj.as_ref().is_none_or(|n| d.spakowany < n.spakowany) {
+            naj = Some(d);
+        }
+    }
+    Ok(naj.map(|d| Proba { wczesnie: d.aes || d.metoda != CompressionMethod::Stored, nazwa: d.nazwa }))
 }
 
 /// Hasło w bajtach takie, jakiego użył program pakujący. Dla polskich liter próbujemy kolejno

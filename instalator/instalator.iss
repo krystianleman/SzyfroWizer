@@ -1,5 +1,5 @@
 ﻿; Instalator SzyfroWizera (Inno Setup 6), dla bieżącego użytkownika, bez administratora.
-; ISCC /DWersja=1.03 /DProgram=<folder z SzyfroWizer.exe> /DWynik=<folder na instalator> instalator.iss
+; ISCC /DWersja=1.04 /DProgram=<folder z SzyfroWizer.exe> /DWynik=<folder na instalator> instalator.iss
 ; Skojarzenia i menu robi szw.exe: ten sam kod co „Ustawienia programu”, z pamięcią poprzednich programów.
 #ifndef Wersja
   #error Podaj /DWersja=

@@ -1,5 +1,6 @@
 //! Prognoza rozmiaru i czasu: próbki z wybranych plików przechodzą przez każdy poziom.
 use crate::format::Kawalek;
+use crate::dysk::Szybkosc;
 use crate::silniki::{self, klasa, Klasa};
 use crate::{blad, pakuj, wnetrze, Praca, Wynik, ANULOWANO};
 use serde::{Deserialize, Serialize};
@@ -29,9 +30,9 @@ pub struct Poziom {
     pub odczyt_max: f64,
     pub ram: u64,
     pub ram_odczyt: u64,
-    /// środek przedziału czasu, do nauki poprawek
+    /// środek przedziału czasu, do nauki poprawek; None, gdy o czasie decyduje dysk albo nie wiadomo jaki on jest
     #[serde(skip)]
-    pub srodek: f64,
+    pub srodek: Option<f64>,
 }
 #[derive(Serialize, Clone, Debug, Default)]
 pub struct Prognoza {
@@ -41,7 +42,8 @@ pub struct Prognoza {
 }
 
 /// Numer rachunku: poprawki nauczone na innym modelu prognozy nie pasują do tego.
-const MODEL: u8 = 2;
+/// 3: poprawki modelu 2 mieszały wolny dysk i pauzy z szybkością procesora.
+const MODEL: u8 = 3;
 
 /// Poprawki czasu z wcześniejszych zadań na tym komputerze: rzeczywistość / prognoza.
 /// Rozmiaru nie uczymy: jego błąd zależy od danych, a nie od komputera (na zbiorach próbnych psuło to trafność).
@@ -553,10 +555,12 @@ mod st {
 }
 
 /// Środki prognozy jednego poziomu.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Srodek {
     pub rozmiar: f64,
     pub czas: f64,
+    /// ile z `czas` zajmuje test odczytu
+    pub test: f64,
     pub odczyt: f64,
     /// jak daleko od próbki do całości (średni logarytm przeliczenia)
     pub niep: f64,
@@ -571,6 +575,15 @@ impl Srodek {
         let q = l.hypot(1.645 * self.okna).exp();
         let z = |x: f64, (q, a): (f64, f64)| ((x / q - a).max(0.0), x * q + a);
         [z(self.rozmiar, (q, 0.0)), z(self.czas, st::CZAS[g]), z(self.odczyt, st::ODCZYT[g])]
+    }
+    /// Czas na zmierzonym dysku: (gdy archiwum po zapisie zostaje w pamięci Windows, gdy trzeba je czytać z dysku).
+    /// Etapy idą kolejno, a w każdym dysk i procesor pracują naraz, więc liczy się wolniejszy z nich.
+    /// Dysk z rachunku (`ZAP`) jest już w `czas`, dlatego szybki dysk niczego tu nie zmienia.
+    pub fn na_dysku(&self, d: &Szybkosc, naprawa: bool, test_po: bool) -> (f64, f64) {
+        let pakowanie = (self.czas - self.test).max(self.rozmiar / d.zapis);
+        let z_dysku = self.rozmiar / d.odczyt;
+        let naprawcze = if naprawa { (z_dysku - self.rozmiar * st::ZAP).max(0.0) } else { 0.0 };
+        (pakowanie + self.test, pakowanie + naprawcze + if test_po { self.test.max(z_dysku) } else { 0.0 })
     }
 }
 
@@ -707,18 +720,21 @@ pub fn rachunek(pliki: &[(Klasa, u64)], koszty: &HashMap<usize, (f64, f64, f64)>
         rozmiar,
         czas: praca(zad.iter().map(|x| x.0), z.watki_pak, s) + rozb + rozmiar * st::ZAP * 2.0 + st::ST + test,
         odczyt: praca(zad.iter().map(|x| x.1 + x.2 * st::PLIK), z.watki_odczyt, s) + bajty as f64 * st::ZAP + pm.kdf * st::KDF + st::ST,
+        test,
         niep: niep / roz.max(1.0),
         okna: if p > 0 { pm.blad_okien } else { 0.0 },
     }
 }
 
-pub fn licz(wejscie: &[PathBuf], op: &Opcje, kor: &Korekta, pr: &Praca) -> Wynik<Prognoza> {
+/// `dysk`: zmierzona szybkość dysku docelowego; None = cel jeszcze nieznany, liczą się stałe z `st`.
+pub fn licz(wejscie: &[PathBuf], op: &Opcje, kor: &Korekta, dysk: Option<Szybkosc>, pr: &Praca) -> Wynik<Prognoza> {
     let (wej, pm) = pomiary(wejscie, op, pr)?;
     let folderow = wej.iter().filter(|p| p.folder).count();
     let pliki: Vec<(Klasa, u64)> = wej[folderow..].iter().map(|p| (klasa(&p.nazwa), p.rozm)).collect();
     let koszty = pm.koszty.iter().map(|x| (x.0 - folderow, (x.1 as f64, x.2, x.3))).collect();
     let bajty: u64 = pliki.iter().map(|p| p.1).sum();
-    let (watki, budzet) = (pr.reg.watki(), pr.reg.stan().ram_budzet);
+    let (watki, stan) = (pr.reg.watki(), pr.reg.stan());
+    let budzet = stan.ram_budzet;
     let poziomy = (0..=12u8)
         .map(|p| {
             let u = pakuj::dobierz(p, op.slownik_mb, bajty, watki);
@@ -731,8 +747,20 @@ pub fn licz(wejscie: &[PathBuf], op: &Opcje, kor: &Korekta, pr: &Praca) -> Wynik
             let z = Zakres { poziom: p as usize, blok: u.blok, watki, watki_pak: wp, watki_odczyt: wo, szyfr: !op.warstwy.is_empty(), naprawa: op.naprawa, test_po: op.test_po };
             let mut s = rachunek(&pliki, &koszty, &pm, &z);
             let c = kor.czas[p as usize];
-            s = Srodek { czas: s.czas * c, odczyt: s.odczyt * c.sqrt(), ..s };
-            let [r, c, o] = s.przedzialy(p as usize);
+            s = Srodek { czas: s.czas * c, test: s.test * c, odczyt: s.odczyt * c.sqrt(), ..s };
+            let [r, mut c, mut o] = s.przedzialy(p as usize);
+            if let Some(d) = &dysk {
+                let (szybko, wolno) = s.na_dysku(d, op.naprawa > 0, op.test_po);
+                // archiwum większe niż wolna pamięć na pewno trzeba czytać z dysku
+                let szybko = if s.rozmiar > stan.ram_wolny as f64 { wolno } else { szybko };
+                let q = |x: f64, k: usize| Srodek { czas: x, odczyt: s.odczyt.max(s.rozmiar / d.odczyt), ..s }.przedzialy(p as usize)[k];
+                (c, o) = ((q(szybko, 1).0, q(wolno, 1).1), q(szybko, 2));
+                // zapis szybszy od pomiaru to rzadkość, a przedział procesora schodzi dużo niżej
+                c.0 = c.0.max(s.rozmiar / d.zapis * 0.8);
+                o.0 = o.0.max(s.rozmiar / d.odczyt * 0.8);
+            }
+            // przy wolnym dysku iloraz czasów mówi o dysku, a ten i tak jest mierzony za każdym razem
+            let srodek = dysk.filter(|d| s.na_dysku(d, op.naprawa > 0, op.test_po).1 < s.czas * 1.1).map(|_| s.czas);
             let naraz = (wp as u64).min(bajty.div_ceil(u.blok as u64)).max(1);
             Poziom {
                 poziom: p,
@@ -744,7 +772,7 @@ pub fn licz(wejscie: &[PathBuf], op: &Opcje, kor: &Korekta, pr: &Praca) -> Wynik
                 odczyt_max: o.1,
                 ram: baza + (naraz - 1) * nast,
                 ram_odczyt,
-                srodek: s.czas,
+                srodek,
             }
         })
         .collect();

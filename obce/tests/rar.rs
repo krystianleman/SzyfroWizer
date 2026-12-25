@@ -3,7 +3,7 @@
 
 mod wspolne;
 
-use obce::{lista, rozpoznaj, sprawdz, Format};
+use obce::{haslo_pasuje, lista, rozpoznaj, sprawdz, Format};
 use std::fs;
 use std::path::PathBuf;
 use wspolne::*;
@@ -46,6 +46,8 @@ fn zwykly_i_szyfrowane() {
             Ok(l) => assert!(!nazwy_tajne && l[0].zaszyfrowany),
         }
         bez_smieci(&r.p(plik));
+        assert!(haslo_pasuje(&a, haslo, &mut || true).unwrap());
+        assert!(!haslo_pasuje(&a, "nie to", &mut || true).unwrap());
     }
 }
 

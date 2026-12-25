@@ -113,13 +113,19 @@ pub fn zapisz(zr: &Zrodlo, start: u64, dane: u64, r: &Naprawa, wy: &mut impl Wri
     let mut tab = Vec::new();
     for (poz, dl) in segmenty(dane, r) {
         let u = Uklad::nowy(r, dl);
-        let mut d = pr.postep.mierz(&pr.postep.czas_dysku, || zr.wez(start + poz, dl))?;
-        d.resize(u.n * u.f, 0);
+        let mut d = vec![0; u.n * u.f];
+        // porcjami: na wolnym dysku cały segment to kilkanaście sekund bez ruchu paska i bez reakcji na pauzę
+        for (i, c) in d[..dl as usize].chunks_mut(8 << 20).enumerate() {
+            pr.dalej()?;
+            if pr.postep.mierz(&pr.postep.czas_dysku, || zr.czytaj(c, start + poz + i as u64 * (8 << 20)))? != c.len() {
+                return blad("archiwum jest ucięte");
+            }
+            pr.postep.dodaj(c.len() as u64);
+        }
         let z = pr.postep.mierz(&pr.postep.czas_cpu, || zapas_segmentu(&d, &u, pr))?;
         tab.extend(skroty(&d, u.f));
         tab.extend(skroty(&z, u.f));
         wy.write_all(&z).map_err(|e| format!("błąd zapisu: {e}"))?;
-        pr.postep.dodaj(dl);
     }
     wy.write_all(&tab).and_then(|_| wy.write_all(&tab)).map_err(|e| format!("błąd zapisu: {e}"))
 }
@@ -244,7 +250,7 @@ pub fn napraw(we: &Path, cel: &Path, pr: &Praca) -> Wynik<Stan> {
         crate::pakuj::dokoncz(&tmp, &a.nag, a.start as usize, None, pr)?;
         // niezależna kontrola naprawionej kopii
         let n = Archiwum::otworz(&tmp)?;
-        let po = przejdz(&n, None, pr)?;
+        let po = sprawdz(&n, pr)?;
         let b = n.zr.wez(n.start + n.nag.indeks.0, n.nag.indeks.1)?;
         if po.uszkodzone > 0 || crate::format::skrot(&b) != n.nag.indeks_skrot {
             return blad("naprawa nie powiodła się: wynik nie przeszedł kontroli");

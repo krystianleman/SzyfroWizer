@@ -78,12 +78,14 @@ function startSilnika() {
   if (zyje) return;
   zyje = true;
   zad = [];
-  setTimeout(() => wyslij({ typ: "gotowy", wersja: "1.03 (atrapa)" }), 10);
+  setTimeout(() => wyslij({ typ: "gotowy", wersja: "1.04 (atrapa)" }), 10);
   clearInterval(zegar);
   zegar = setInterval(krok, 250);
 }
-const zamkniete = (m) => /tajne/.test(m.archiwum || "") && m.haslo !== "tajne123" && !m.klucz;
-const zleHaslo = (m) => blad(m.id, "HASLO: " + (m.haslo ? "To hasło nie pasuje." : "Archiwum jest zaszyfrowane."), { haslo: true });
+const pula = []; // hasła domyślne
+const domyslne = (m) => /tajne/.test(m.archiwum || "") && !m.haslo && !m.klucz && pula.find((x) => x.haslo === "tajne123");
+const zamkniete = (m) => /tajne/.test(m.archiwum || "") && !domyslne(m) && m.haslo !== "tajne123" && !m.klucz;
+const zleHaslo = (m) => blad(m.id, "HASLO: " + (m.haslo ? "To hasło nie pasuje." : pula.length ? "żadne z haseł domyślnych nie pasuje do tego archiwum, podaj hasło" : "Archiwum jest zaszyfrowane."), { haslo: true });
 
 function odbierz(m) {
   if (!zyje) return;
@@ -102,6 +104,10 @@ function odbierz(m) {
     case "klucz_komputera_wczytaj": if (!m.haslo_klucza) return blad(m.id, "HASLO: plik klucza prywatnego jest chroniony hasłem", { haslo: true }); nowyTu(); if (!kluczTu.inne.length) { kluczTu.ile++; kluczTu.inne.push("A90D-3C77-E1F2-5B08"); } return koniec(m.id, kluczTu);
     case "klucz_komputera_uzywaj": kluczTu.inne = [kluczTu.odcisk, ...kluczTu.inne].filter((x) => x !== m.odcisk); kluczTu.odcisk = m.odcisk; kluczTu.niepewny = false; return koniec(m.id, kluczTu);
     case "klucz_komputera_nowy": if (kluczTu.jest) kluczTu.inne.unshift(kluczTu.odcisk); Object.assign(kluczTu, { jest: true, odcisk: "7E44-10BC-D2A9-6F31", kopia: false, ile: kluczTu.ile + 1, niepewny: false }); return koniec(m.id, kluczTu);
+    case "hasla_dodaj": if (pula.some((x) => x.haslo === m.haslo)) return blad(m.id, "to hasło już jest na liście"); pula.push({ id: String(++tik), nazwa: m.nazwa || `Hasło ${pula.length + 1}`, haslo: m.haslo }); // dalej spis
+    case "hasla_usun": if (m.hid) pula.splice(pula.findIndex((x) => x.id === m.hid), 1); // dalej spis
+    case "hasla_lista": return koniec(m.id, { hasla: pula.map(({ id, nazwa }) => ({ id, nazwa })) });
+    case "hasla_pokaz": return koniec(m.id, { haslo: pula.find((x) => x.id === m.hid).haslo });
     case "skojarzenia": return koniec(m.id, ["szw", "zip", "7z", "rar", "tar", "gz", "xz", "zst", "bz2"].map((r, i) => ({ rozszerzenie: r, nasze: i === 0, inny_program: i === 1 ? "Eksplorator Windows" : null })));
     case "harmonogram_lista": return koniec(m.id, { wpisy: plany });
     case "harmonogram_zapisz": {
@@ -150,7 +156,7 @@ function krok() {
     z.zrobione = Math.min(z.wszystko, z.zrobione + v / 4);
     const p = z.zrobione / z.wszystko, zost = (z.wszystko - z.zrobione) / v;
     const etap = { rozpakuj: "Rozpakowanie", sprawdz: "Test", napraw: "Naprawa" }[z.cmd] || (p < .05 ? "Skanowanie" : p < .75 ? (z.cmd === "zaszyfruj" ? "Szyfrowanie" : "Kompresja") : p < .85 ? "Dane naprawcze" : "Test");
-    if (z.zrobione < z.wszystko) wyslij({ typ: "postep", id: z.id, etap, zrobione: z.zrobione, wszystko: z.wszystko, szybkosc: v, zostalo_min: zost * .8, zostalo_max: zost * 1.3, waskie: tik % 40 < 20 ? "CPU" : "dysk", plik: Atrapa.plik || `dokumenty/2024/plik ${tik}.pdf`, wynik_dotad: z.cmd === "spakuj" ? z.zrobione * .43 : 0 });
+    if (z.zrobione < z.wszystko) wyslij({ typ: "postep", id: z.id, etap, zrobione: z.zrobione, wszystko: z.wszystko, szybkosc: v, trwa: (Date.now() - z.od) / 1000, zostalo: Atrapa.zostalo ?? zost, waskie: tik % 40 < 20 ? "CPU" : "dysk", plik: Atrapa.plik || `dokumenty/2024/plik ${tik}.pdf`, wynik_dotad: z.cmd === "spakuj" ? z.zrobione * .43 : 0 });
     else zakoncz(z);
   }
   if (tik % 2 === 0) {
@@ -164,6 +170,7 @@ function usunZrodla(wejscie) {
   return { zrodla_usuniete: true, uwaga: null };
 }
 function zakoncz(z) {
+  const dom = domyslne(z) && { haslo_domyslne: domyslne(z).nazwa };
   zad = zad.filter((x) => x !== z);
   const s = (Date.now() - z.od) / 1000;
   const dodaj = (sciezka, w) => { const [f, n] = rozbij(sciezka); const l = lista(f); if (l && !l.some((x) => x.n === n)) l.push(w(n)); };
@@ -177,7 +184,7 @@ function zakoncz(z) {
     dodaj(z.cel, F);
     FOLDERY[z.cel] ||= [P("umowa.pdf", 91000)];
     if (kosz) { const [f, n] = rozbij(z.archiwum); FOLDERY[f] = lista(f).filter((x) => x.n !== n); }
-    koniec(z.id, { folder: z.cel, plikow: 128, bajtow: z.wszystko * 2, sekundy: s, pominiete: /faktury/.test(z.archiwum) && z.kolizja === "pomin" ? ["a.pdf", "b.pdf"] : [], archiwum_usuniete: kosz, uwaga: null });
+    koniec(z.id, { folder: z.cel, plikow: 128, bajtow: z.wszystko * 2, sekundy: s, pominiete: /faktury/.test(z.archiwum) && z.kolizja === "pomin" ? ["a.pdf", "b.pdf"] : [], archiwum_usuniete: kosz, uwaga: null, ...dom });
   } else if (z.cmd === "sprawdz") koniec(z.id, /uszkodzone/.test(z.archiwum) ? { stan: Atrapa.uszkodzone, uszkodzone_fragmenty: 3, szczegoly: ["fragment 12", "fragment 13", "fragment 40"] } : { stan: "dobre", uszkodzone_fragmenty: 0, szczegoly: [] });
   else if (z.cmd === "harmonogram_uruchom") {
     const w = plany.find((x) => x.id === z.hid), p = { kiedy: Math.round(Date.now() / 1000), stan: "ok", rozmiar: 300 * MB, sekundy: s, plik: w.cel + "\\" + w.plik, opis: "" };

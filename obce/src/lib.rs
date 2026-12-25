@@ -202,6 +202,58 @@ pub fn sprawdz(plik: &Path, haslo: Option<&str>, krok: Krok) -> Wynik<Podsumowan
     przejdz(plik, format, haslo, Odbior::nowy(None, None, Kolizja::Nadpisz, krok))
 }
 
+/// Czy hasło otwiera archiwum. Niczego nie zapisuje i czyta jak najmniej: jeden zaszyfrowany plik.
+/// `dalej`: `false` przerywa błędem `ANULOWANO`.
+pub fn haslo_pasuje(plik: &Path, haslo: &str, dalej: &mut dyn FnMut() -> bool) -> Wynik<bool> {
+    /// Złe klucze dają przypadkowe bajty, a dekompresor odrzuca je na długo przed tą granicą.
+    const DOSC: u64 = 64 << 20;
+    let format = format_pliku(plik)?;
+    let proba = bez_paniki(|| match format {
+        Format::Zip => zipy::do_proby(plik),
+        Format::SiedemZ => siodme::do_proby(plik, haslo),
+        Format::Rar => rary::do_proby(plik, haslo),
+        _ => Ok(None),
+    });
+    let zle = |e: &String| e.starts_with("HASLO:");
+    let proba = match proba {
+        Err(e) if zle(&e) => return Ok(false),
+        p => p?,
+    };
+    // nic zaszyfrowanego poza spisem, a spis już się otworzył
+    let Some(proba) = proba else { return Ok(true) };
+    let mut dosc = false;
+    let mut krok = |n: u64, _: &str| {
+        dosc = proba.wczesnie && n > DOSC;
+        !dosc && dalej()
+    };
+    let w = przejdz(plik, format, Some(haslo), Odbior::nowy(None, Some(&[proba.nazwa]), Kolizja::Nadpisz, &mut krok));
+    match w {
+        Ok(_) => Ok(true),
+        Err(_) if dosc => Ok(true),
+        Err(e) if zle(&e) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// Ile wejścia leży naraz w pamięci pakującego: wczytane, ale jeszcze nieskompresowane.
+pub fn na_zapas(format: Format, poziom: u8) -> u64 {
+    match format {
+        Format::SiedemZ | Format::Xz | Format::TarXz if poziom > 0 => {
+            let (slownik, porcja) = siodme::slownik_i_porcja(poziom);
+            // porcja na wątek i dwie w kolejce
+            (system::watki(slownik * 12 + porcja * 2) as u64 + 2) * porcja
+        }
+        _ => 0,
+    }
+}
+
+/// Plik, na którym najtaniej sprawdzić hasło.
+pub(crate) struct Proba {
+    pub nazwa: String,
+    /// Złe hasło wychodzi na jaw od razu, więc nie trzeba czytać pliku do końca.
+    pub wczesnie: bool,
+}
+
 fn przejdz(plik: &Path, format: Format, haslo: Option<&str>, mut odb: Odbior) -> Wynik<Podsumowanie> {
     let haslo = niepuste(haslo);
     bez_paniki(|| match format {
