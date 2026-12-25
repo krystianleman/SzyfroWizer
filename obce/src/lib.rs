@@ -122,7 +122,8 @@ fn po_sygnaturze(plik: &Path) -> Option<Format> {
     }
 }
 
-fn po_rozszerzeniu(plik: &Path) -> Option<Format> {
+/// Format wynikający z samej nazwy. Dokument będący w środku ZIP-em (.docx, .jar) nie jest tu archiwum.
+pub fn po_rozszerzeniu(plik: &Path) -> Option<Format> {
     let nazwa = plik.file_name()?.to_string_lossy().to_lowercase();
     // kolejność ma znaczenie: „.tar.gz” przed „.gz”
     const KONCOWKI: &[(&str, Format)] = &[

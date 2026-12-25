@@ -303,7 +303,7 @@ function wypelnij(p, i) {
   p.el.setAttribute("aria-rowindex", i + 2);
   p.ik.setAttribute("href", "#i-" + (w.dysk ? "dysk" : w.f ? "folder" : toArchiwum(w.n) ? "archiwum" : "plik"));
   const szukaneWArch = miejsce.typ === "arch" && poleSzukaj.value.trim();
-  const n = w.dysk ? `${w.dysk.nazwa || RODZAJE[w.dysk.rodzaj] || "Dysk"} (${w.n.slice(0, 2)})` : szukaneWArch ? w.pelna.slice(miejsce.wewn ? miejsce.wewn.length + 1 : 0) : w.n;
+  const n = w.dysk ? nazwaDysku(w.dysk) : szukaneWArch ? w.pelna.slice(miejsce.wewn ? miejsce.wewn.length + 1 : 0) : w.n;
   p.tekst.textContent = n;
   p.el.title = n.length > 40 ? n : "";
   p.zamek.style.display = w.z ? "" : "none";
@@ -408,6 +408,7 @@ export async function dalej() {
   rysujSciezke();
 }
 export function odswiez() {
+  odswiezDyski();
   if (wyniki) return szukajGleboko();
   if (miejsce.typ === "arch") return Promise.resolve();
   return idz(miejsce, { bezHistorii: true, wybierz: zaznaczenie().map((w) => w.n), przewin: lista.scrollTop });
@@ -566,6 +567,59 @@ function wezel(nazwa, ik, cel, { lisc = false } = {}) {
   li._cel = cel;
   return li;
 }
+
+/** Dyski z paskiem zajętości. Odświeżane w miejscu, żeby nie zwijać otwartych folderów. */
+const nazwaDysku = (d) => `${d.nazwa || RODZAJE[d.rodzaj] || "Dysk"} (${d.sciezka.slice(0, 2)})`;
+const MALO = 0.1; // poniżej tylu wolnego pasek ostrzega
+function wezelDysku(d) {
+  const li = wezel(nazwaDysku(d), "dysk", { typ: "dysk", sciezka: d.sciezka });
+  li._pasek = el("i", {});
+  li._ile = el("span", {});
+  li._miejsce = el("div", { class: "pojemnosc" }, el("div", { class: "zajetosc", "aria-hidden": "true" }, li._pasek), li._ile);
+  li.append(li._miejsce);
+  return li;
+}
+function wpiszMiejsce(li, d) {
+  const nazwa = li.querySelector(".wezel > span:last-child"), n = nazwaDysku(d);
+  if (nazwa.textContent !== n) nazwa.textContent = n;
+  // pusty czytnik kart i dysk sieciowy, który nie odpowiedział, nie mają pojemności
+  li._miejsce.hidden = !d.calosc;
+  if (!d.calosc) return;
+  const zajete = d.calosc - d.wolne, t = `wolne ${bajty(d.wolne)}, zajęte ${bajty(zajete)}`;
+  li._pasek.style.width = (zajete / d.calosc) * 100 + "%";
+  li._miejsce.classList.toggle("malo", d.wolne < d.calosc * MALO);
+  if (li._ile.textContent !== t) li._ile.textContent = t;
+  li._miejsce.title = `Pojemność ${bajty(d.calosc)}, ${t}`;
+}
+function rysujDyski(dyski) {
+  const stare = new Map([...drzewo.children].filter((li) => li._miejsce).map((li) => [li._cel.sciezka, li]));
+  let po = $("po-miejscach"), zmiana = false;
+  for (const d of dyski) {
+    let li = stare.get(d.sciezka);
+    stare.delete(d.sciezka);
+    if (!li) { li = wezelDysku(d); po.after(li); zmiana = true; }
+    wpiszMiejsce(li, d);
+    po = li;
+  }
+  for (const li of stare.values()) { li.remove(); zmiana = true; }
+  return zmiana;
+}
+let pytamODyski = false;
+/** Wolne miejsce, dołożone i odłączone dyski. Zawieszony dysk nie zbiera kolejnych pytań. */
+export async function odswiezDyski() {
+  if (pytamODyski) return;
+  pytamODyski = true;
+  try {
+    const dyski = await wywolaj("dyski");
+    const zmiana = rysujDyski(dyski);
+    if (zmiana) zaznaczWDrzewie();
+    if (miejsce.typ !== "komputer") return;
+    if (zmiana) return void odswiez();
+    // ta sama lista w głównym widoku ma pokazywać te same liczby
+    for (const w of wszystkie) { const d = dyski.find((x) => x.sciezka === w.n); if (d) [w.r, w.w, w.dysk] = [d.calosc, d.wolne, d]; }
+    rysuj(true);
+  } catch { /* następna próba za chwilę */ } finally { pytamODyski = false; }
+}
 async function rozwin(li, na) {
   if (li.classList.contains("lisc")) return;
   li.setAttribute("aria-expanded", String(na));
@@ -633,7 +687,7 @@ export async function start(opcje) {
   drzewo.replaceChildren(
     wezel("Ten komputer", "komputer", KOMPUTER, { lisc: true }),
     ...miejsca.map((m) => { const w = wezel(m.nazwa, "miejsce", { typ: "dysk", sciezka: m.sciezka }, { lisc: true }); w._skrot = true; return w; }),
-    el("li", { role: "none", class: "przerwa" }),
-    ...dyski.map((d) => wezel(`${d.nazwa || RODZAJE[d.rodzaj]} (${d.sciezka.slice(0, 2)})`, "dysk", { typ: "dysk", sciezka: d.sciezka })));
+    el("li", { role: "none", class: "przerwa", id: "po-miejscach" }));
+  rysujDyski(dyski);
   await idz(KOMPUTER, { bezHistorii: true });
 }

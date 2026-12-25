@@ -82,6 +82,11 @@ input[aria-invalid=true] { border-color: var(--blad); }
 [role=treeitem]:focus-visible > .wezel { outline: 2px solid var(--akcent); outline-offset: -2px; }
 .drzewo ul ul { margin-left: 14px; }
 .drzewo .przerwa { height: 10px; }
+.pojemnosc { margin: 0 8px 7px 47px; font: 12px/1.3 var(--opis); color: var(--drugi); font-variant-numeric: tabular-nums; }
+.pojemnosc span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.zajetosc { height: 5px; margin: 1px 0 3px; background: var(--linia); border-radius: 2px; overflow: hidden; }
+.zajetosc i { display: block; height: 100%; background: var(--akcent-tlo); transition: width .4s; }
+.malo .zajetosc i { background: var(--blad); }
 
 /* ---- przeglądarka ---- */
 .przegladarka { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--pow); }
@@ -147,7 +152,8 @@ input[aria-invalid=true] { border-color: var(--blad); }
 .mierniki dd { color: var(--drugi); font-variant-numeric: tabular-nums; text-align: right; }
 .mierniki .miernik { grid-area: 2 / 1 / auto / -1; }
 .miernik { height: 8px; background: var(--linia); display: flex; overflow: hidden; border-radius: 2px; }
-.miernik i { width: 0; transition: width .4s linear; }
+/* tyle, ile przerwa między próbkami: pasek płynie bez zatrzymań */
+.miernik i { width: 0; transition: width 1s linear; }
 .miernik .moje { background: var(--tasma); }
 .miernik .inne { background: var(--drugi); opacity: .65; }
 
@@ -265,7 +271,7 @@ details[open] > summary { margin-bottom: 8px; }
 .suwak { width: 100%; height: 26px; margin: 0; accent-color: var(--akcent-tlo); }
 .prognoza { width: 100%; border-collapse: collapse; font: 13px var(--opis); font-variant-numeric: tabular-nums; }
 .prognoza th { text-align: right; font-weight: 400; color: var(--drugi); padding: 3px 8px; position: sticky; top: -8px; background: var(--pow); z-index: 1; }
-.prognoza th:first-child, .prognoza td:first-child { text-align: left; }
+.prognoza :is(th, td):nth-child(-n+2) { text-align: left; }
 .prognoza td { text-align: right; padding: 4px 8px; border-top: 1px solid var(--linia); white-space: nowrap; }
 .prognoza tbody tr:hover { background: var(--najazd); }
 .prognoza tr.wybrany, .prognoza tbody tr.wybrany:hover { background: var(--zazn); }
@@ -314,13 +320,16 @@ code { font: 13px var(--opis); user-select: text; overflow-wrap: anywhere; }
   .silnik { grid-template-columns: 44px 150px minmax(0, 1fr); padding: 6px 14px; }
   .paczek-miejsce { width: 44px; height: 44px; }
   .bieg-nazwa { font-size: 16px; }
-  .mierniki { grid-column: auto; grid-template-columns: 1fr 1fr; gap: 14px; font-size: 12px; }
+  .mierniki { grid-column: auto; grid-template-columns: 1fr 1fr; gap: 4px 14px; font-size: 12px; }
+  .prognoza :is(th, td) { padding-inline: 5px; } .prognoza .slupek { display: none; }
 }
 @media (max-width: 800px) { .akcje:first-child button { flex-direction: column; gap: 1px; padding: 3px 7px; } .akcje:first-child button span { font-size: 12px; } }
+/* niskie okno: mierniki ciaśniej, żeby w drzewie zmieściły się dyski */
+@media (max-height: 640px) and (min-width: 761px) { .silnik { gap: 4px 12px; padding: 6px 14px 8px; } .paczek-miejsce { width: 48px; height: 48px; } .mierniki { gap: 4px; font-size: 12px; } .mierniki > div { row-gap: 2px; } .miernik { height: 6px; } .drzewo { padding: 4px 6px; } .pojemnosc { margin-bottom: 3px; } }
 @media (max-height: 560px) { .d-gora { padding-top: 8px; padding-bottom: 6px; } .d-dol { padding: 8px 16px; } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 .pk-ukryte *, .pk-ukryte *::before { animation-play-state: paused !important; transition: none !important; }
-@media (forced-colors: active) { .tasma > i, .miernik i, .slupek i { forced-color-adjust: none; } .wiersz[aria-selected=true] { outline: 2px solid Highlight; outline-offset: -2px; } }
+@media (forced-colors: active) { .tasma > i, .miernik i, .slupek i, .zajetosc i { forced-color-adjust: none; } .wiersz[aria-selected=true] { outline: 2px solid Highlight; outline-offset: -2px; } }
 
 /* harmonogram */
 .plany { display: grid; gap: 10px; }

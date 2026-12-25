@@ -36,12 +36,18 @@ struct Stan {
 }
 
 pub fn rozpakuj(p: &Path, cel: &Path, wybrane: Option<&[String]>, d: &Dostep, kolizja: Kolizja, pr: &Praca) -> Wynik<Podsumowanie> {
+    rozpakuj_gdzie(p, |_| Ok((cel.to_path_buf(), kolizja)), wybrane, d, "Rozpakowanie", pr)
+}
+
+/// Jak `rozpakuj`, ale o folderze docelowym rozstrzyga `gdzie`, gdy spis plików jest już znany.
+pub fn rozpakuj_gdzie(p: &Path, gdzie: impl FnOnce(&Indeks) -> Wynik<(PathBuf, Kolizja)>, wybrane: Option<&[String]>, d: &Dostep, etap: &str, pr: &Praca) -> Wynik<Podsumowanie> {
     let t = std::time::Instant::now();
     pr.postep.etap("Otwieranie", 0);
     let a = Archiwum::otworz(p)?;
     let kl = a.klucze(d)?;
     let (i, _) = a.indeks(kl.as_ref())?;
-    let mut w = przebieg(&a, &i, kl.as_ref(), Some(cel), wybrane, kolizja, "Rozpakowanie", pr)?;
+    let (cel, kolizja) = gdzie(&i)?;
+    let mut w = przebieg(&a, &i, kl.as_ref(), Some(&cel), wybrane, kolizja, etap, pr)?;
     w.folder = cel.display().to_string();
     w.sekundy = t.elapsed().as_secs_f64();
     Ok(w)

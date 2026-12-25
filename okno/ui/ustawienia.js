@@ -18,6 +18,20 @@ const FORMATY = [
   ["tar", "TAR: bez kompresji", ".tar"], ["tar.gz", "TAR.GZ", ".tar.gz"], ["tar.xz", "TAR.XZ", ".tar.xz"], ["tar.zst", "TAR.ZST", ".tar.zst"],
 ];
 const POZIOMY = ["Bez kompresji", "Najszybszy", "Szybki", "Szybki+", "Szybki++", "Mocny−", "Mocny", "Mocny+", "Mocny++", "Mocny+++", "Ekstremalny", "Ekstremalny+", "Ekstremalny++"];
+/** Metoda stojąca za poziomem: SZW jak w rdzen/silniki.rs, reszta jak w obce. Pusty napis: dane bez kompresji. */
+export function metoda(format, poziom) {
+  if (format === "tar.xz") return "LZMA2"; // te dwa kompresują także na poziomie 0
+  if (format === "tar.zst") return "Zstandard";
+  if (format === "tar" || !poziom) return "";
+  if (format === "szw") return poziom <= 4 ? "Zstandard" : poziom <= 9 ? "LZMA2" : "CM";
+  return format === "7z" ? "LZMA2" : "Deflate";
+}
+const OPIS_CM = "mieszanie modeli";
+function opiszPoziom(format, poziom) {
+  if (format === "tar") return "TAR nie kompresuje, poziom nic nie zmienia";
+  const m = metoda(format, poziom), stopien = m && !poziom ? POZIOMY[1] : POZIOMY[poziom];
+  return `Poziom ${poziom}: ` + [stopien.replace(/[+−]+$/, "").toLowerCase(), m === "CM" ? `CM (${OPIS_CM})` : m, m === "CM" && "rozpakowanie trwa tyle co pakowanie"].filter(Boolean).join(", ");
+}
 const SZYFRY = [["xchacha20", "XChaCha20-Poly1305", [256]], ["chacha20", "ChaCha20-Poly1305", [256]], ["aes-gcm", "AES-GCM", [256, 192, 128]], ["aes-gcm-siv", "AES-GCM-SIV", [256, 128]], ["aes-ctr", "AES-CTR + HMAC", [256, 192, 128]],
   ["aegis", "AEGIS-256", [256]], ["ascon", "Ascon-AEAD128", [128]], ["serpent", "Serpent", [256, 192, 128]], ["twofish", "Twofish", [256, 192, 128]], ["camellia", "Camellia", [256, 192, 128]], ["aria", "ARIA", [256, 192, 128]]];
 const PROSTE = [["", "Bez szyfrowania", "Każdy otworzy archiwum."], ["xchacha20", "Zalecane", "XChaCha20, bezpieczny i szybki."], ["aegis", "Najszybsze", "AEGIS-256, dla dużych zbiorów."], ["kaskada2", "Kaskada", "AES-256 i XChaCha20, dwa osobne klucze."]];
@@ -113,14 +127,14 @@ export async function oknoPakowania(pliki, { rodzaj = "spakuj", ustawienia = nul
       pole("Słownik (MB)", liczbowe(u.slownik_mb, (v) => { u.slownik_mb = v; odswiezPrognoze(600); }, 4096)),
       pole("Wątki", liczbowe(u.watki, (v) => (u.watki = v), 256)),
       pole("Limit pamięci (MB)", liczbowe(u.ram_mb, (v) => (u.ram_mb = v), 1048576))));
-  const tabela = el("table", { class: "prognoza" }, el("thead", {}, el("tr", {}, ["Poziom", "Rozmiar", "Pakowanie", "Rozpakowanie", "Pamięć"].map((t) => el("th", { scope: "col" }, t)))), cialo);
+  const tabela = el("table", { class: "prognoza" }, el("thead", {}, el("tr", {}, ["Poziom", "Metoda", "Rozmiar", "Pakowanie", "Rozpakowanie", "Pamięć"].map((t) => el("th", { scope: "col" }, t)))), cialo);
   const zKompresja = el("div", { class: "zakladka" }, trybSeg.el, granicaEl, el("div", {}, opisPoziomu, suwak), notaPrognozy, tabela, zaawKompresja);
 
   function ustawPoziom(p) {
     u.poziom = Math.min(maxPoziom(), Math.max(0, p));
     suwak.max = maxPoziom();
     suwak.value = u.poziom;
-    opisPoziomu.textContent = `Poziom ${u.poziom}: ${POZIOMY[u.poziom].replace(/[+−]+$/, "").toLowerCase()}${u.poziom >= 10 ? ", rozpakowanie trwa tyle co pakowanie" : ""}`;
+    opisPoziomu.textContent = opiszPoziom(u.format, u.poziom);
     suwak.setAttribute("aria-valuetext", opisPoziomu.textContent);
     for (const tr of cialo.children) tr.classList.toggle("wybrany", tr._p === u.poziom);
     podsumuj();
@@ -135,7 +149,7 @@ export async function oknoPakowania(pliki, { rodzaj = "spakuj", ustawienia = nul
       const s = el("i", {});
       s.style.width = Math.min(100, (p.rozmiar_max / caly) * 100) + "%";
       const tr = el("tr", { onclick: () => { tryb = "poziom"; trybSeg.ustaw("poziom"); granicaEl.hidden = true; ustawPoziom(p.poziom); } },
-        el("td", {}, `${p.poziom}  ${POZIOMY[p.poziom]?.replace(/[+−]+$/, "") || ""}`), el("td", {}, bajtyOdDo(p.rozmiar_min, p.rozmiar_max), el("span", { class: "slupek", "aria-hidden": "true" }, s)),
+        el("td", {}, `${p.poziom}  ${POZIOMY[p.poziom]?.replace(/[+−]+$/, "") || ""}`), el("td", { title: metoda("szw", p.poziom) === "CM" ? OPIS_CM : null }, metoda("szw", p.poziom) || "–"), el("td", {}, bajtyOdDo(p.rozmiar_min, p.rozmiar_max), el("span", { class: "slupek", "aria-hidden": "true" }, s)),
         el("td", {}, czasOdDo(p.czas_min, p.czas_max)), el("td", {}, czasOdDo(p.odczyt_min, p.odczyt_max)), el("td", {}, bajty(p.ram)));
       tr._p = p.poziom;
       return tr;
@@ -179,7 +193,7 @@ export async function oknoPakowania(pliki, { rodzaj = "spakuj", ustawienia = nul
     if (obcy()) { prognoza = null; rysujTabele(); podsumuj(); return; }
     notaPrognozy.textContent = "Liczę prognozę na próbkach plików…";
     dyskPrognozy = dyskCelu();
-    const p = Silnik.zapytaj({ cmd: "prognoza", wejscie, cel: dyskPrognozy && sciezkaCelu(), naprawa: u.naprawa, szyfr: u.szyfr, wnetrze: u.wnetrze && !szyfrowanie, test_po: u.test_po, slownik_mb: u.slownik_mb,
+    const p = Silnik.zapytaj({ cmd: "prognoza", wejscie, cel: dyskPrognozy && sciezkaCelu(), naprawa: u.naprawa, szyfr: u.szyfr, wnetrze: u.wnetrze && !szyfrowanie, test_po: zTestem(), slownik_mb: u.slownik_mb,
       kdf: u.zamykanie === "haslo" || u.zamykanie === "oba" ? u.kdf : "", sila: u.sila });
     idPrognozy = p.id;
     podsumuj();
@@ -297,13 +311,24 @@ export async function oknoPakowania(pliki, { rodzaj = "spakuj", ustawienia = nul
   const czesciEl = lista(CZESCI, CZESCI.some((c) => c[0] === u.czesci_mb) ? u.czesci_mb : -1, (v) => { inny.hidden = v !== "-1"; u.czesci_mb = v === "-1" ? +inny.value || 0 : +v; });
   inny.hidden = czesciEl.value !== "-1";
   if (!inny.hidden) inny.value = u.czesci_mb;
-  // za każdym razem od nowa: nie trafia do profilu ani do zapamiętanych ustawień
-  let usunZrodla = false;
-  const usunEl = zaznacz(false, "Usuń pliki źródłowe po archiwizacji", "Trafią do Kosza, ale dopiero gdy archiwum przejdzie test odczytu. Przy błędzie, pominiętym pliku, zmianie w trakcie lub anulowaniu zostają na miejscu. Gdy nie mieszczą się w Koszu, Windows zapyta, czy usunąć je na zawsze.", (v) => {
-    usunZrodla = v;
-    if (v && !u.test_po) { u.test_po = testPoW.p.checked = true; odswiezPrognoze(200); }
-    testPoW.p.disabled = v;
-  }).el;
+  // za każdym razem od nowa zaznaczone: wybór nie trafia do profilu ani do zapamiętanych ustawień
+  const OPIS_USUWANIA = "Program jeszcze o to zapyta. Trafią do Kosza, ale dopiero gdy archiwum przejdzie test odczytu. Przy błędzie, pominiętym pliku, zmianie w trakcie lub anulowaniu zostają na miejscu. Gdy nie mieszczą się w Koszu, Windows zapyta, czy usunąć je na zawsze.";
+  let chceUsunac = !plan, bezKosza = new Set();
+  const usunW = zaznacz(chceUsunac, "Usuń pliki źródłowe po archiwizacji", OPIS_USUWANIA, (v) => { chceUsunac = v; odswiezUsuwanie(); }), usunEl = usunW.el;
+  /** Silnik i tak odmówi w tych przypadkach, więc nie ma o co pytać. */
+  const przeszkoda = () => (wejscie.some((w) => /^[a-z]:\\*$/i.test(w)) ? "Całego dysku nie można przenieść do Kosza, więc pliki zostaną na miejscu."
+    : wejscie.some((w) => !/^[a-z]:/i.test(w) || bezKosza.has(w[0].toLowerCase())) ? "Dysk z tymi plikami nie ma Kosza (pendrive albo sieć), więc zostaną na miejscu." : "");
+  const usuwa = () => chceUsunac && !przeszkoda();
+  const zTestem = () => u.test_po || usuwa();
+  function odswiezUsuwanie() {
+    const p = przeszkoda(), bylo = testPoW.p.checked;
+    usunW.p.disabled = !!p;
+    usunW.p.checked = usuwa();
+    usunEl.querySelector("small").textContent = p || OPIS_USUWANIA;
+    testPoW.p.checked = zTestem();
+    testPoW.p.disabled = usuwa();
+    if (testPoW.p.checked !== bylo) odswiezPrognoze(200);
+  }
   const pelna = el("p", { class: "pomoc sciezka-tekst" });
   const plikiEl = el("ul", { class: "lista-plikow", "aria-label": "Pliki do spakowania" });
   const poleFormatu = pole("Format", formatEl);
@@ -316,6 +341,7 @@ export async function oknoPakowania(pliki, { rodzaj = "spakuj", ustawienia = nul
   function rysujPliki() {
     plikiEl.replaceChildren(...wejscie.slice(0, 300).map((p) => el("li", {}, ikona("plik"), el("span", { title: p }, nazwaPliku(p)), wejscie.length > 1 && el("button", { type: "button", "aria-label": "Usuń z listy: " + nazwaPliku(p), title: "Usuń z listy", onclick: () => { wejscie = wejscie.filter((x) => x !== p); rysujPliki(); odswiezPrognoze(300); } }, ikona("zamknij")))),
       ...(wejscie.length > 300 ? [el("li", {}, `i ${pozycji(wejscie.length - 300)} więcej`)] : []));
+    odswiezUsuwanie();
     d?.ustawTytul(`${slowo}: ${wejscie.length === 1 ? nazwaPliku(wejscie[0]) : pozycji(wejscie.length)}`);
   }
   async function proponujNazwe() {
@@ -407,25 +433,33 @@ export async function oknoPakowania(pliki, { rodzaj = "spakuj", ustawienia = nul
     if (brak) return zle("cel", "Nie ma już pliku: " + brak.sciezka);
     if (wejscie.some((w) => w.toLowerCase() === c.toLowerCase())) return zle("cel", "Archiwum nie może nadpisać pliku, który pakujesz.", nazwa);
     if (!o && u.czesci_mb > 0 && czesc.istnieje) return zle("cel", "Istnieją już części archiwum o tej nazwie. Usuń je albo wybierz inną nazwę.", nazwa);
-    if (usunZrodla) {
+    if (usuwa()) {
       const wZrodle = (p) => wejscie.some((w) => (p.toLowerCase() + "\\").startsWith(w.toLowerCase().replace(/\\+$/, "") + "\\"));
-      if (wejscie.some((w) => /^[a-z]:\\*$/i.test(w))) return zle("cel", "Całego dysku nie można przenieść do Kosza. Odznacz usuwanie plików źródłowych.");
-      if (wZrodle(c)) return zle("cel", "Archiwum powstałoby w folderze, który ma zostać usunięty. Wybierz inny folder.", folder.we);
-      if ([...zam.klucze, zam.plik_klucz].some((k) => k && wZrodle(k))) return zle("cel", "Wśród usuwanych plików jest klucz do tego archiwum. Przenieś go w inne miejsce.");
+      if (wZrodle(c)) return zle("cel", "Archiwum powstałoby w folderze, który ma zostać usunięty. Wybierz inny folder albo odznacz usuwanie plików źródłowych.", folder.we);
+      if ([...zam.klucze, zam.plik_klucz].some((k) => k && wZrodle(k))) return zle("cel", "Wśród usuwanych plików jest klucz do tego archiwum. Przenieś go w inne miejsce albo odznacz usuwanie plików źródłowych.");
     }
     if (jest.istnieje) {
       if (jest.folder) return zle("cel", "Istnieje już folder o tej nazwie.", nazwa);
       if (!(await zapytajO("Zastąpić istniejący plik?", ["Ten plik już istnieje i zostanie zastąpiony:", el("p", { class: "sciezka-tekst" }, c)], [["Anuluj", false], ["Zastąp", true, "glowny"]]))) return;
     }
-    const uk = { ...u };
+    const usun = usuwa() && (await pytanieOUsuniecie());
+    if (usun === null) return;
+    const uk = { ...u, test_po: zTestem() };
     delete uk.zamykanie;
     delete uk.bez;
     if (!u.szyfr) uk.ukryj_nazwy = false;
     if (o) uk.naprawa = 0;
     if (!szyfrowanie) pamietaj("pakowanie", { ...u, szyfr: "" });
-    zlec({ rodzaj, nazwa: nazwaPliku(c), uklad: { typ: rodzaj, wejscie, u: { ...u }, cel: c }, cmd: { cmd: rodzaj, wejscie, cel: c, ...uk, ...zam, ...(usunZrodla && { test_po: true, po_sukcesie: "kosz" }) } });
+    zlec({ rodzaj, nazwa: nazwaPliku(c), uklad: { typ: rodzaj, wejscie, u: { ...u }, cel: c }, cmd: { cmd: rodzaj, wejscie, cel: c, ...uk, ...zam, ...(usun && { po_sukcesie: "kosz" }) } });
     d.zamknij();
   }
+
+  /** true: do Kosza, false: zostają, null: powrót do ustawień. */
+  const pytanieOUsuniecie = () => zapytajO("Usunąć pliki po spakowaniu?", [
+    "Gdy archiwum powstanie i przejdzie test odczytu, program przeniesie do Kosza:",
+    el("p", { class: "sciezka-tekst" }, el("b", {}, wejscie.length === 1 ? wejscie[0] : `${pozycji(wejscie.length)} z folderu ${folderPliku(wejscie[0])}`)),
+    ...(u.szyfr && !(u.zamykanie === "bez" && u.bez === "otwarte" && !obcy()) ? [el("p", { class: "nota" }, "Archiwum jest szyfrowane. Bez hasła lub klucza nie odzyskasz z niego tych plików.")] : []),
+  ], [["Wróć", null], ["Zostaw pliki", false], ["Usuń po spakowaniu", true, "glowny"]]);
 
   async function zapiszPlan(c, zam, zachowaj) {
     const t = termin.czytaj();
@@ -478,10 +512,12 @@ export async function oknoPakowania(pliki, { rodzaj = "spakuj", ustawienia = nul
   });
   if (szyfrowanie) zKompresja.hidden = true;
   d.okno.addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target.matches("input:not([type=radio],[type=checkbox])")) { e.preventDefault(); wykonaj(); } });
-  otwarteOkno = (nowe) => { wejscie = [...new Set([...wejscie, ...nowe])]; rysujPliki(); odswiezPrognoze(300); dymek("Dodano do listy: " + pozycji(nowe.length)); };
+  // po pytaniu o usunięcie lista nie może już urosnąć
+  otwarteOkno = (nowe) => { if (startuje) return dymek("Dokończ najpierw otwarte okienko."); wejscie = [...new Set([...wejscie, ...nowe])]; rysujPliki(); odswiezPrognoze(300); dymek("Dodano do listy: " + pozycji(nowe.length)); };
   if (cel) { folder.we.value = cel.folder; nazwa.value = cel.nazwa; }
   rysujProfile("");
   rysujPliki();
+  if (!plan) wywolaj("dyski").then((w) => { bezKosza = new Set(w.filter((x) => x.rodzaj !== "staly").map((x) => x.sciezka[0].toLowerCase())); odswiezUsuwanie(); }).catch(() => {});
   await proponujNazwe();
   zmianaFormatu();
   if (plan) termin.pierwsze.focus();

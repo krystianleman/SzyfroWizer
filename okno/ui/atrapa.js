@@ -37,7 +37,7 @@ const POLECENIA = {
   silnik_polacz: async ({ kanal: k }) => { kanal = k; startSilnika(); return false; },
   silnik_uruchom: async () => startSilnika(),
   silnik_wyslij: async ({ wiersz }) => { if (!zyje) throw "Silnik nie działa."; const m = JSON.parse(wiersz); Atrapa.polecenia.push(m); setTimeout(() => odbierz(m), 5); },
-  dyski: async () => [{ sciezka: "C:\\", nazwa: "System", rodzaj: "staly", wolne: 81 * GB, calosc: 476 * GB }, { sciezka: "D:\\", nazwa: "Dane", rodzaj: "staly", wolne: 640 * GB, calosc: 1863 * GB }, { sciezka: "E:\\", nazwa: "", rodzaj: "wymienny", wolne: 20 * GB, calosc: 58 * GB }],
+  dyski: async () => { Atrapa.pytaniaODyski++; return Atrapa.dyski; },
   miejsca: async () => [["Pulpit", "Desktop"], ["Pobrane", "Downloads"], ["Dokumenty", "Documents"]].map(([nazwa, f]) => ({ nazwa, sciezka: "C:\\Users\\Ola\\" + f })),
   folder: async ({ sciezka, tylkoFoldery }) => { const l = lista(sciezka); if (!l) throw "Nie ma takiego miejsca: " + sciezka; return l.filter((w) => w.f || !tylkoFoldery).map((w) => ({ ...w })); },
   szukaj: async ({ sciezka, fraza }) => {
@@ -78,7 +78,7 @@ function startSilnika() {
   if (zyje) return;
   zyje = true;
   zad = [];
-  setTimeout(() => wyslij({ typ: "gotowy", wersja: "1.04 (atrapa)" }), 10);
+  setTimeout(() => wyslij({ typ: "gotowy", wersja: "1.05 (atrapa)" }), 10);
   clearInterval(zegar);
   zegar = setInterval(krok, 250);
 }
@@ -162,6 +162,7 @@ function krok() {
   if (tik % 2 === 0) {
     const b = Atrapa.bieg ?? (moze.length ? [2, 3, 4, 3][(tik >> 5) % 4] : 0);
     wyslij({ typ: "stan", bieg: b, procent: [0, 14, 41, 72, 100][b], powod: ["brak zadań", "gra na pełnym ekranie", "przeglądarka używa procesora", "oszczędzam pamięć dla innych programów", "komputer jest wolny, pełna moc"][b], cpu_inne: [6, 71, 38, 19, 5][b], cpu_my: [0, 12, 40, 70, 93][b], ram_wolny: 11 * GB, ram_calosc: 32 * GB, ram_budzet: 9 * GB, ram_zajety: moze.length * 1.1 * GB, watki_aktywne: b * 3, watki_max: 12, bateria: false });
+    if (tik % 4 === 0) wyslij({ typ: "mierniki", moc: [0, 14, 41, 72, 100][b], cpu_inne: [6, 71, 38, 19, 5][b], cpu_my: [0, 12, 40, 70, 93][b], ram_wolny: 11 * GB, ram_calosc: 32 * GB, ram_zajety: moze.length * 1.1 * GB, gpu: 7, dysk: { nazwa: "D:", procent: [2, 18, 35, 52, 74][b], szybkosc: [0.4, 40, 95, 140, 210][b] * MB }, ...Atrapa.mierniki });
   }
 }
 function usunZrodla(wejscie) {
@@ -184,7 +185,7 @@ function zakoncz(z) {
     dodaj(z.cel, F);
     FOLDERY[z.cel] ||= [P("umowa.pdf", 91000)];
     if (kosz) { const [f, n] = rozbij(z.archiwum); FOLDERY[f] = lista(f).filter((x) => x.n !== n); }
-    koniec(z.id, { folder: z.cel, plikow: 128, bajtow: z.wszystko * 2, sekundy: s, pominiete: /faktury/.test(z.archiwum) && z.kolizja === "pomin" ? ["a.pdf", "b.pdf"] : [], archiwum_usuniete: kosz, uwaga: null, ...dom });
+    koniec(z.id, { folder: z.cel, plikow: 128, bajtow: z.wszystko * 2, sekundy: s, pominiete: /faktury/.test(z.archiwum) && z.kolizja === "pomin" ? ["a.pdf", "b.pdf"] : [], archiwum_usuniete: kosz, wewnetrzne: z.wewnetrzne ? Atrapa.wewnetrzne : [], uwaga: Atrapa.uwagaWnetrza, ...dom });
   } else if (z.cmd === "sprawdz") koniec(z.id, /uszkodzone/.test(z.archiwum) ? { stan: Atrapa.uszkodzone, uszkodzone_fragmenty: 3, szczegoly: ["fragment 12", "fragment 13", "fragment 40"] } : { stan: "dobre", uszkodzone_fragmenty: 0, szczegoly: [] });
   else if (z.cmd === "harmonogram_uruchom") {
     const w = plany.find((x) => x.id === z.hid), p = { kiedy: Math.round(Date.now() / 1000), stan: "ok", rozmiar: 300 * MB, sekundy: s, plik: w.cel + "\\" + w.plik, opis: "" };
@@ -194,6 +195,8 @@ function zakoncz(z) {
 }
 
 export const Atrapa = (window.Atrapa = {
+  wewnetrzne: [], uwagaWnetrza: null, pytaniaODyski: 0, mierniki: {}, // pola nadpisujące wysyłane pomiary
+  dyski: [{ sciezka: "C:\\", nazwa: "System", rodzaj: "staly", wolne: 81 * GB, calosc: 476 * GB }, { sciezka: "D:\\", nazwa: "Dane", rodzaj: "staly", wolne: 640 * GB, calosc: 1863 * GB }, { sciezka: "E:\\", nazwa: "", rodzaj: "wymienny", wolne: 20 * GB, calosc: 58 * GB }],
   plany, polecenia: [], otwarte: [], wybory: [], przeciagniete: [], akcje: [], ile: 0, predkosc: 90, naraz: 3, bieg: undefined, plik: "", uszkodzone: "do_naprawy",
   upusc: (paths) => { upuszczenie({ type: "enter", paths, position: { x: 1, y: 1 } }); setTimeout(() => upuszczenie({ type: "drop", paths, position: { x: 1, y: 1 } }), 30); },
   nad: (paths) => upuszczenie({ type: "enter", paths }), poza: () => upuszczenie({ type: "leave" }),

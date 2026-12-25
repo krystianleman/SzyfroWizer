@@ -1,5 +1,6 @@
 //! Wykonanie jednego polecenia; wspólne dla wiersza poleceń i serwera okna.
 use crate::hasla::{self, Proba};
+use crate::wewnatrz::Wypakowane;
 use obce::{Format, Kolizja};
 use rdzen::format::Archiwum;
 use rdzen::prognoza::{self, Korekta};
@@ -45,6 +46,8 @@ pub struct Polecenie {
     pub czesci_mb: u64,
     pub wybrane: Option<Vec<String>>,
     pub kolizja: String,
+    /// gdy w archiwum jest tylko inne archiwum (ewentualnie z plikiem .txt), rozpakuj od razu także je
+    pub wewnetrzne: bool,
     pub po_sukcesie: String,
     pub grupa: String,
     pub grupa_ile: usize,
@@ -71,7 +74,7 @@ impl Default for Polecenie {
             cmd: s(), id: s(), wejscie: vec![], archiwum: s(), cel: s(), format: "szw".into(), poziom: 6, duplikaty: true, wnetrze: true,
             filtry: true, naprawa: 3, szyfr: s(), kdf: "argon2id".into(), sila: 1, haslo: s(), plik_klucz: s(), klucz: s(), klucze: vec![],
             haslo_klucza: s(), bez_hasla: s(), ukryj_nazwy: true, slownik_mb: 0, watki: 0, ram_mb: 0, test_po: true, czesci_mb: 0, wybrane: None,
-            kolizja: "nazwa".into(), po_sukcesie: s(), grupa: s(), grupa_ile: 0, nowe_haslo: s(), nowy_klucz: s(), nr: 0, prywatny: s(), odcisk: s(),
+            kolizja: "nazwa".into(), wewnetrzne: false, po_sukcesie: s(), grupa: s(), grupa_ile: 0, nowe_haslo: s(), nowy_klucz: s(), nr: 0, prywatny: s(), odcisk: s(),
             ids: vec![], rozszerzenia: vec![], wlacz: true, okno_exe: s(),
             hid: s(), wpis: None, zachowaj_haslo: false, nazwa: s(),
         }
@@ -129,7 +132,7 @@ impl Polecenie {
         d.komputer = crate::komputer::wszystkie();
         Ok(d)
     }
-    fn haslo(&self) -> Option<&str> {
+    pub fn haslo(&self) -> Option<&str> {
         Some(self.haslo.as_str()).filter(|h| !h.is_empty())
     }
     fn wejscia(&self) -> Vec<PathBuf> {
@@ -171,11 +174,10 @@ impl Polecenie {
     }
 }
 
-/// Części jednego archiwum (.001…, .partN.rar, .r00) do przeniesienia razem do Kosza.
-fn wszystkie_czesci(p: &Path) -> Vec<PathBuf> {
-    let n = p.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+/// Czy nazwa (małymi literami) jest częścią archiwum `n` (.001…, .partN.rar, .r00).
+pub fn czesc_archiwum(n: &str) -> Box<dyn Fn(&str) -> bool> {
     let cyfry = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    let pasuje: Box<dyn Fn(&str) -> bool> = if let Some(r) = n.strip_suffix(".001") {
+    if let Some(r) = n.strip_suffix(".001") {
         let r = format!("{r}.");
         Box::new(move |x| x.strip_prefix(&r).is_some_and(|k| k.len() >= 3 && cyfry(k)))
     } else if let Some((r, k)) = n.strip_suffix(".rar").and_then(|x| x.rsplit_once(".part")).filter(|x| cyfry(x.1)) {
@@ -186,7 +188,13 @@ fn wszystkie_czesci(p: &Path) -> Vec<PathBuf> {
         Box::new(move |x| x.strip_prefix(&r).is_some_and(|k| k.len() == 2 && cyfry(k)))
     } else {
         Box::new(|_| false)
-    };
+    }
+}
+
+/// Wszystkie części jednego archiwum do przeniesienia razem do Kosza.
+fn wszystkie_czesci(p: &Path) -> Vec<PathBuf> {
+    let n = p.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+    let pasuje = czesc_archiwum(&n);
     let mut v = vec![p.to_path_buf()];
     if let Some(r) = p.parent().and_then(|f| std::fs::read_dir(f).ok()) {
         v.extend(r.flatten().filter(|e| { let x = e.file_name().to_string_lossy().to_lowercase(); x != n && pasuje(&x) }).map(|e| e.path()));
@@ -350,22 +358,7 @@ fn rozpakuj_dowolne(p: &Polecenie, pr: &Praca) -> Wynik<Value> {
         "pomin" => Kolizja::Pomin,
         _ => Kolizja::ZmienNazwe,
     };
-    let (plikow, bajtow, pom, bledy) = if to_szw(we) {
-        let w = rozpakuj::rozpakuj(we, cel, p.wybrane.as_deref(), &p.dostep()?, kol, pr)?;
-        (w.plikow, w.bajtow, w.pominiete, w.bledy)
-    } else {
-        let l = obce::lista(we, p.haslo())?;
-        let wybrany = |n: &str| p.wybrane.as_ref().is_none_or(|w| w.iter().any(|x| { let x = x.trim_end_matches('/'); n == x || n.strip_prefix(x).is_some_and(|r| r.starts_with('/')) }));
-        pr.postep.etap("Rozpakowanie", l.iter().filter(|x| wybrany(&x.nazwa)).map(|x| x.rozmiar).sum());
-        let _ram = pr.reg.rezerwuj(128 << 20, &pr.st).ok_or(ANULOWANO)?;
-        let mut krok = |n: u64, plik: &str| {
-            pr.postep.zrobione.store(n, std::sync::atomic::Ordering::Relaxed);
-            pr.postep.plik(plik);
-            pr.reg.bramka(&pr.st)
-        };
-        let w = obce::rozpakuj(we, cel, p.wybrane.as_deref(), p.haslo(), kol, &mut krok)?;
-        (w.plikow, w.bajtow, w.pominiete, vec![])
-    };
+    let Wypakowane { plikow, bajtow, pominiete: pom, bledy, wewnetrzne, problem } = crate::wewnatrz::rozpakuj(p, cel, kol, pr)?;
     if !bledy.is_empty() {
         return blad(format!("uszkodzone pliki: {} (pozostałe {plikow} rozpakowano). Pierwszy: {}. Spróbuj „Sprawdź i napraw”.", bledy.len(), bledy[0]));
     }
@@ -373,7 +366,9 @@ fn rozpakuj_dowolne(p: &Polecenie, pr: &Praca) -> Wynik<Value> {
     let mut uwaga = None;
     if p.po_sukcesie == "kosz" {
         // tylko pełne, bezbłędne rozpakowanie całości pozwala ruszyć archiwum
-        if pom.is_empty() && p.wybrane.is_none() && !pr.st.anulowane() {
+        if let Some(x) = &problem {
+            uwaga = Some(format!("{x}; archiwum zostało na miejscu"));
+        } else if pom.is_empty() && p.wybrane.is_none() && !pr.st.anulowane() {
             match crate::system::do_kosza(&wszystkie_czesci(we), "archiwum zostało na miejscu") {
                 Ok(()) => usuniete = true,
                 Err(e) => uwaga = Some(e),
@@ -382,7 +377,7 @@ fn rozpakuj_dowolne(p: &Polecenie, pr: &Praca) -> Wynik<Value> {
             uwaga = Some("archiwum zostało, bo nie wszystkie pliki rozpakowano".into());
         }
     }
-    Ok(json!({"folder": cel, "plikow": plikow, "bajtow": bajtow, "sekundy": t.elapsed().as_secs_f64(), "pominiete": pom, "archiwum_usuniete": usuniete, "uwaga": uwaga}))
+    Ok(json!({"folder": cel, "plikow": plikow, "bajtow": bajtow, "sekundy": t.elapsed().as_secs_f64(), "pominiete": pom, "archiwum_usuniete": usuniete, "wewnetrzne": wewnetrzne, "uwaga": uwaga.or(problem)}))
 }
 
 fn lista(p: &Polecenie) -> Wynik<Value> {

@@ -31,7 +31,7 @@ export function wyslijRozpakowanie(archiwa, u, dostep = {}, { wybrane = null, ro
   archiwa.forEach((a, i) => zlec({
     rodzaj, nazwa: nazwaPliku(a),
     uklad: { typ: "rozpakuj", archiwa: [a], u, wybrane },
-    cmd: { cmd: "rozpakuj", archiwum: a, cel: c[i], wybrane, kolizja: u.kolizja, po_sukcesie: u.usun && !wybrane ? "kosz" : "zostaw", ...grupaZadan, ...dostep },
+    cmd: { cmd: "rozpakuj", archiwum: a, cel: c[i], wybrane, kolizja: u.kolizja, wewnetrzne: !wybrane && (u.wewnetrzne ?? przypomnij("rozpakuj", {}).wewnetrzne ?? true), po_sukcesie: u.usun && !wybrane ? "kosz" : "zostaw", ...grupaZadan, ...dostep },
   }));
 }
 
@@ -46,7 +46,7 @@ export function dolozArchiwa(pliki) {
 export function oknoRozpakuj(pliki, { wybrane = null, dostep = null, rodzaj = "rozpakuj", ustawienia = {} } = {}) {
   let archiwa = bezDalszychTomow([...new Set(pliki)]);
   const zap = przypomnij("rozpakuj", {});
-  const u = { wspolny: false, folder: folderPliku(archiwa[0]), podfolder: true, kolizja: "nazwa", ...zap, ...ustawienia, usun: false };
+  const u = { wspolny: false, folder: folderPliku(archiwa[0]), podfolder: true, kolizja: "nazwa", wewnetrzne: true, ...zap, ...ustawienia, usun: false };
   if (!u.folder) u.folder = folderPliku(archiwa[0]);
   const slowo = rodzaj === "odszyfruj" ? "Odszyfruj" : "Rozpakuj";
 
@@ -56,6 +56,7 @@ export function oknoRozpakuj(pliki, { wybrane = null, dostep = null, rodzaj = "r
   const blad = el("p", { class: "blad-pola", role: "alert" });
   const n1 = noweIdPola(), n2 = noweIdPola(), n3 = noweIdPola();
   const podfolder = el("input", { type: "checkbox", checked: u.podfolder, onchange: () => { u.podfolder = podfolder.checked; sprawdzRyzyko(); } });
+  const glebiej = el("input", { type: "checkbox", checked: u.wewnetrzne, onchange: () => { u.wewnetrzne = glebiej.checked; } });
   const kolejka = el("p", { class: "pomoc" }, "Program sam sprawdzi, czy szybciej będzie równolegle, czy jedno po drugim, i pokaże wybór w panelu zadań.");
   const pokazFolder = () => (folder.el.hidden = !u.wspolny);
   const pytanieEl = el("legend", {});
@@ -75,7 +76,7 @@ export function oknoRozpakuj(pliki, { wybrane = null, dostep = null, rodzaj = "r
     u.folder = folder.we.value.trim();
     if (u.wspolny && !/^([a-z]:\\|\\\\)/i.test(u.folder)) { blad.textContent = "Wskaż folder docelowy pełną ścieżką."; folder.we.focus(); return; }
     // o usuwaniu decyduje się za każdym razem od nowa
-    pamietaj("rozpakuj", { wspolny: u.wspolny, podfolder: u.podfolder, kolizja: u.kolizja });
+    pamietaj("rozpakuj", { wspolny: u.wspolny, podfolder: u.podfolder, kolizja: u.kolizja, wewnetrzne: u.wewnetrzne });
     const d1 = dostepPola.czytaj();
     const wybor = pustyDostep(d1) ? dostep || {} : d1;
     wyslijRozpakowanie(archiwa, u, wybor, { wybrane, rodzaj });
@@ -100,6 +101,8 @@ export function oknoRozpakuj(pliki, { wybrane = null, dostep = null, rodzaj = "r
       legendaCelu,
       grupa("Gdy plik już istnieje",
         segmenty("Gdy plik już istnieje", [["nazwa", "Zmień nazwę nowego"], ["pomin", "Pomiń"], ["nadpisz", "Zastąp"]], u.kolizja, (v) => { u.kolizja = v; sprawdzRyzyko(); }).el),
+      !wybrane && grupa("Archiwum w archiwum",
+        el("label", { class: "wybor" }, glebiej, el("span", {}, "Od razu rozpakuj archiwum z wnętrza", el("small", {}, "Gdy w środku jest tylko inne archiwum, ewentualnie z jednym plikiem .txt. W folderze zostaje jego zawartość, bez pliku tego archiwum.")))),
       // wybrane pliki to nie całe archiwum, więc nie ma czego usuwać
       !wybrane && usuwanie, ryzyko, kolejka,
       el("details", { open: rodzaj === "odszyfruj" && !dostep }, el("summary", {}, dostep && !pustyDostep(dostep) ? "Hasło (podane przy otwieraniu)" : "Hasło lub klucz"),

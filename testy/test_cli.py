@@ -205,6 +205,80 @@ def test_obce_formaty_z_7z(f):
         assert odcisk(f / f'y_{r}/dane') == odcisk(d)
 
 
+def test_archiwum_w_archiwum(f):
+    """Samo archiwum w środku (ewentualnie z .txt) rozpakowuje się od razu; w każdym innym przypadku nic nie ginie."""
+    import zipfile
+    d = dane(f / 'dane', 0.2)
+    wzor = odcisk(d)
+    def zip_(cel, **pliki):
+        with zipfile.ZipFile(cel, 'w') as z:
+            for n, t in pliki.items():
+                z.writestr(n.replace('__', '/'), t.read_bytes() if isinstance(t, Path) else t)
+        return cel
+    Z = lambda cel, pliki: zip_(cel, **pliki)
+    bez_smieci = lambda: not [p for p in f.rglob('.szw_*')]
+    roz = lambda a, cel, *o, **k: js('rozpakuj', a, cel, '--wewnetrzne', *o, **k)
+    # każdy format w środku i na zewnątrz; w każdym obok jest .txt
+    (f / 'Czytaj.TXT').write_text('opis', 'utf-8')
+    for r in ('szw', 'zip', '7z', 'tar.gz', 'tar.zst'):
+        szw('spakuj', f / f'w.{r}', d, '--format', r, '--poziom', 2)
+        szw('spakuj', f / f'z_{r}.{r}', f / f'w.{r}', f / 'Czytaj.TXT', '--format', r, '--poziom', 2)
+        w = roz(f / f'z_{r}.{r}', f / f'wy_{r}')
+        o = odcisk(f / f'wy_{r}')
+        assert o.pop('Czytaj.TXT') and o == {'dane': 'folder', **{f'dane\\{k}': v for k, v in wzor.items()}}, (r, o)
+        assert w['wynik']['wewnetrzne'] == [f'w.{r}'] and w['wynik']['plikow'] == 4 and not w['wynik']['pominiete'] and not w['wynik']['uwaga'], w
+        assert w['wynik']['bajtow'] == 4 + sum(p.stat().st_size for p in d.rglob('*') if p.is_file()), w
+    # bez opcji i przy wybranych plikach: jak dawniej
+    szw('rozpakuj', f / 'z_zip.zip', f / 'zwykle')
+    assert set(odcisk(f / 'zwykle')) == {'w.zip', 'Czytaj.TXT'}
+    roz(f / 'z_zip.zip', f / 'wybrane', 'w.zip')
+    assert set(odcisk(f / 'wybrane')) == {'w.zip'}
+    # coś więcej niż archiwum i jeden .txt, a także dokument, który sam jest ZIP-em
+    for i, inne in enumerate(({'a.zip': f / 'w.zip', 'b.pdf': 'x'}, {'a.zip': f / 'w.zip', '1.txt': 'x', '2.txt': 'y'}, {'a.zip': f / 'w.zip', 'b.zip': f / 'w.zip'}, {'umowa.docx': f / 'w.zip'})):
+        w = roz(Z(f / f'n{i}.zip', inne), f / f'nic{i}')
+        assert set(odcisk(f / f'nic{i}')) == set(inne) and w['wynik']['wewnetrzne'] == [], w
+    # archiwum w podfolderze i kilka poziomów; za głęboko: ostatnie zostaje plikiem
+    Z(f / 'p1.zip', {'a.txt': 'dno'})
+    for i in range(2, 9):
+        Z(f / f'p{i}.zip', {f'f{i}__p{i - 1}.zip': f / f'p{i - 1}.zip'})
+    assert roz(f / 'p4.zip', f / 'gleb')['wynik']['wewnetrzne'] == ['p3.zip', 'p2.zip', 'p1.zip'] and (f / 'gleb/f4/f3/f2/a.txt').read_text() == 'dno'
+    assert len(roz(f / 'p8.zip', f / 'gleb8')['wynik']['wewnetrzne']) == 5 and (f / 'gleb8/f8/f7/f6/f5/f4/f3/p2.zip').is_file()
+    # hasło: to samo co na zewnątrz, zewnętrzne bez wewnętrznego, nieznane
+    szw('spakuj', f / 'h.szw', d, '--haslo', 'tajne', '--sila', 0)
+    szw('spakuj', f / 'hh.szw', f / 'h.szw', '--haslo', 'tajne', '--sila', 0)
+    szw('spakuj', f / 'hb.7z', f / 'w.zip', '--format', '7z', '--haslo', 'tajne')
+    for n in ('hh.szw', 'hb.7z'):
+        assert roz(f / n, f / f'wy_{n}', '--haslo', 'tajne')['wynik']['wewnetrzne'] and odcisk(f / f'wy_{n}/dane') == wzor
+    for r in ('szw', 'zip', '7z'):
+        szw('spakuj', f / f'obce.{r}', d, '--haslo', 'nieznane', '--sila', 0, '--format', r)
+        a = Z(f / f'ho_{r}.zip', {f'obce.{r}': f / f'obce.{r}', 'o.txt': 'opis'})
+        w = roz(a, f / f'wy_ho_{r}', '--do-kosza')['wynik']
+        assert set(odcisk(f / f'wy_ho_{r}')) == {f'obce.{r}', 'o.txt'} and 'hasło' in w['uwaga'] and w['wewnetrzne'] == [] and not w['archiwum_usuniete'] and a.exists(), w
+        assert (f / f'wy_ho_{r}/obce.{r}').read_bytes() == (f / f'obce.{r}').read_bytes()
+    # uszkodzone w środku: plik zostaje, archiwum zewnętrzne nie idzie do Kosza
+    psuj = bytearray((f / 'w.7z').read_bytes())
+    psuj[len(psuj) // 2] ^= 255
+    a = Z(f / 'zep.zip', {'w.7z': bytes(psuj)})
+    w = roz(a, f / 'wy_zep', '--do-kosza')['wynik']
+    assert (f / 'wy_zep/w.7z').read_bytes() == bytes(psuj) and w['uwaga'] and not w['archiwum_usuniete'] and a.exists(), w
+    # kolizje: .txt z obu poziomów zostają, wnętrze nie zastąpi rozpakowywanego archiwum
+    for kol in ('nazwa', 'nadpisz', 'pomin'):
+        k = f / f'k_{kol}'
+        k.mkdir()
+        Z(f / 't.zip', {'x.zip': 'z wnętrza', 'o.txt': 'wewnętrzny'})
+        a = Z(k / 'x.zip', {'t.zip': f / 't.zip', 'o.txt': 'zewnętrzny'})
+        przed = a.read_bytes()
+        w = roz(a, k, '--kolizja', kol)['wynik']
+        assert a.read_bytes() == przed, 'archiwum zastąpione plikiem z wnętrza'
+        assert (k / 'o.txt').read_text('utf-8') == 'wewnętrzny' and (k / 'o (2).txt').read_text('utf-8') == 'zewnętrzny', w
+        assert (k / 'x (2).zip').exists() == (kol != 'pomin') and bool(w['pominiete']) == (kol == 'pomin'), w
+    # do Kosza po pełnym powodzeniu
+    a = Z(f / 'kosz.zip', {'w.zip': f / 'w.zip'})
+    w = roz(a, f / 'wy_kosz', '--do-kosza')['wynik']
+    assert w['archiwum_usuniete'] and not a.exists() and odcisk(f / 'wy_kosz/dane') == wzor, w
+    assert bez_smieci(), 'został folder tymczasowy'
+
+
 def test_serwer_zadania(f):
     d = dane(f / 'dane', 6)
     s = Serwer()
@@ -216,6 +290,11 @@ def test_serwer_zadania(f):
         w = s.koniec(f'z{i}')
         assert w['ok'], w
     assert any(w['typ'] == 'stan' and 0 <= w['bieg'] <= 4 for w in s.wsz)
+    # mierniki: co sekundę, z dyskiem i bez wartości spoza zakresu
+    s.czekaj(lambda w: w['typ'] == 'mierniki')
+    mi = [w for w in s.wsz if w['typ'] == 'mierniki']
+    assert all(0 <= w[k] <= 100 for w in mi for k in ('moc', 'cpu_my', 'cpu_inne')) and all(0 < w['ram_wolny'] < w['ram_calosc'] for w in mi), mi
+    assert all(w['dysk']['procent'] <= 100 and w['dysk']['nazwa'] and (w['gpu'] is None or w['gpu'] <= 100) for w in mi), mi
     assert any(w['typ'] == 'postep' and w['etap'] == 'Kompresja' for w in s.wsz), 'brak postępu'
     assert any(w['typ'] == 'czeka' for w in s.wsz), 'brak informacji o kolejce'
     pos = [w for w in s.wsz if w['typ'] == 'postep']

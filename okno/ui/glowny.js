@@ -147,7 +147,7 @@ async function wykonajZEksploratora(akcja, pliki) {
 function ponow(z) {
   const u = z.uklad;
   if (otwarte()) return dymek("Dokończ najpierw otwarte okienko.");
-  if (u.typ === "rozpakuj") return oknoRozpakuj(u.archiwa, { wybrane: u.wybrane, rodzaj: z.rodzaj, ustawienia: { wspolny: u.u.wspolny, folder: u.u.folder, podfolder: u.u.podfolder, kolizja: u.u.kolizja } });
+  if (u.typ === "rozpakuj") return oknoRozpakuj(u.archiwa, { wybrane: u.wybrane, rodzaj: z.rodzaj, ustawienia: { wspolny: u.u.wspolny, folder: u.u.folder, podfolder: u.u.podfolder, kolizja: u.u.kolizja, ...("wewnetrzne" in u.u && { wewnetrzne: u.u.wewnetrzne }) } });
   if (u.typ === "harmonogram") return uruchomTeraz(u.wpis);
   if (u.typ === "sprawdz") return sprawdz([u.archiwum]);
   const roz = u.cel.slice(folderPliku(u.cel).length).replace(/^\\/, "").replace(/(\.tar)?\.[^.]+$/, "");
@@ -196,8 +196,9 @@ sluchaj("zamykanie", async () => {
 // ---------- widok ----------
 
 let widac = true;
-sluchaj("widocznosc", (w) => { widac = w && !document.hidden; Zad.widocznosc(widac); });
-document.addEventListener("visibilitychange", () => { widac = !document.hidden; Zad.widocznosc(widac); });
+const zmianaWidoku = (w) => { widac = w; Zad.widocznosc(w); if (w) Eks.odswiezDyski(); };
+sluchaj("widocznosc", (w) => zmianaWidoku(w && !document.hidden));
+document.addEventListener("visibilitychange", () => zmianaWidoku(!document.hidden));
 
 function pasekZadan(na) {
   const u = $("uklad");
@@ -239,12 +240,14 @@ await Zad.start({
       if (w.zrodla_usuniete) new Set(z.cmd.wejscie.map(folderPliku)).forEach(Eks.odswiezGdy);
       if (z.cmd.archiwum) Eks.odswiezGdy(w.archiwum_usuniete ? folderPliku(z.cmd.archiwum) : "");
     }
+    Eks.odswiezDyski();
     if ($("uklad").classList.contains("bez-zadan")) dymek(m.ok ? `Gotowe: ${z.nazwa}` : m.anulowane ? `Anulowano: ${z.nazwa}` : `Błąd: ${z.nazwa}. Szczegóły w panelu zadań.`);
   },
   ponownie: ponow,
 });
 await Eks.start({ naZmiane: dopasujPasek, menuKontekstowe: menu, naPrzeciaganie: przeciagnij });
 wywolaj("pokaz_okno");
+setInterval(() => widac && Eks.odswiezDyski(), 5000);
 await Silnik.polacz();
 sluchaj("akcja", odbierzAkcje);
 odbierzAkcje();

@@ -97,10 +97,10 @@ pub(crate) trait Zrodlo: Send + Sync {
 }
 
 #[derive(Default, Clone, Copy)]
-struct Liczniki {
-    bezczynny: u64,
-    calosc: u64,
-    my: u64,
+pub(crate) struct Liczniki {
+    pub bezczynny: u64,
+    pub calosc: u64,
+    pub my: u64,
 }
 
 struct Poprzedni {
@@ -127,7 +127,7 @@ impl System {
     }
 }
 
-fn liczniki() -> Option<Liczniki> {
+pub(crate) fn liczniki() -> Option<Liczniki> {
     let (mut b, mut j, mut u) = (Czas::default(), Czas::default(), Czas::default());
     let (mut start, mut koniec, mut pj, mut pu) = (Czas::default(), Czas::default(), Czas::default(), Czas::default());
     // SAFETY: wszystkie wskaźniki prowadzą do żywych zmiennych właściwego typu.
@@ -204,8 +204,103 @@ impl Zrodlo for System {
 
     fn watek_pomiaru(&self) {
         // Proces jest IDLE; bez tego pomiar spóźniałby się właśnie wtedy, gdy komputer jest zajęty.
-        // SAFETY: pseudouchwyt bieżącego wątku.
-        unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
+        wazny_watek();
+    }
+}
+
+/// Krótka praca pomiarowa ma się odbyć na czas także w procesie o priorytecie IDLE.
+pub(crate) fn wazny_watek() {
+    // SAFETY: pseudouchwyt bieżącego wątku.
+    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
+}
+
+// ---------- liczniki wydajności Windows ----------
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct WartoscPdh {
+    nazwa: *const u16,
+    stan: u32,
+    liczba: f64,
+}
+
+#[link(name = "pdh")]
+extern "system" {
+    fn PdhOpenQueryW(zrodlo: *const u16, dane: usize, zapytanie: *mut Uchwyt) -> u32;
+    fn PdhAddEnglishCounterW(zapytanie: Uchwyt, sciezka: *const u16, dane: usize, licznik: *mut Uchwyt) -> u32;
+    fn PdhCollectQueryData(zapytanie: Uchwyt) -> u32;
+    fn PdhGetFormattedCounterArrayW(licznik: Uchwyt, format: u32, bajtow: *mut u32, ile: *mut u32, bufor: *mut WartoscPdh) -> u32;
+    fn PdhCloseQuery(zapytanie: Uchwyt) -> u32;
+}
+
+const PDH_FMT_DOUBLE: u32 = 0x200;
+const PDH_MORE_DATA: u32 = 0x8000_07D2;
+
+/// Zapytanie o kilka liczników naraz; nazwy angielskie działają w każdym języku Windows.
+pub(crate) struct Pdh {
+    zapytanie: Uchwyt,
+    /// `None`: ten komputer nie ma takiego licznika
+    liczniki: Vec<Option<Uchwyt>>,
+    bufor: Vec<WartoscPdh>,
+}
+
+impl Pdh {
+    pub fn nowe(sciezki: &[&str]) -> Option<Pdh> {
+        let mut zapytanie = std::ptr::null_mut();
+        // SAFETY: wskaźnik na żywą zmienną; brak źródła oznacza dane bieżące.
+        if unsafe { PdhOpenQueryW(std::ptr::null(), 0, &mut zapytanie) } != 0 {
+            return None;
+        }
+        let liczniki = sciezki.iter().map(|s| {
+            let s: Vec<u16> = s.encode_utf16().chain([0]).collect();
+            let mut l = std::ptr::null_mut();
+            // SAFETY: otwarte zapytanie, tekst zakończony zerem.
+            (unsafe { PdhAddEnglishCounterW(zapytanie, s.as_ptr(), 0, &mut l) } == 0).then_some(l)
+        }).collect();
+        // SAFETY: otwarte zapytanie. Pierwszy odczyt jest punktem odniesienia dla następnego.
+        unsafe { PdhCollectQueryData(zapytanie) };
+        Some(Pdh { zapytanie, liczniki, bufor: vec![] })
+    }
+
+    pub fn zbierz(&mut self) -> bool {
+        // SAFETY: otwarte zapytanie.
+        unsafe { PdhCollectQueryData(self.zapytanie) == 0 }
+    }
+
+    /// Wszystkie wystąpienia licznika od poprzedniego `zbierz`: nazwa i wartość.
+    pub fn wartosci(&mut self, nr: usize) -> Option<Vec<(String, f64)>> {
+        let l = self.liczniki[nr]?;
+        let (mut bajtow, mut ile) = (0u32, 0u32);
+        // SAFETY: zerowy rozmiar: funkcja podaje tylko, ile miejsca trzeba.
+        let k = unsafe { PdhGetFormattedCounterArrayW(l, PDH_FMT_DOUBLE, &mut bajtow, &mut ile, std::ptr::null_mut()) };
+        if k == 0 {
+            return Some(vec![]);
+        }
+        if k != PDH_MORE_DATA {
+            return None;
+        }
+        // za tablicą leżą jeszcze teksty nazw, więc liczę bajty, nie pozycje
+        let miejsc = (bajtow as usize).div_ceil(size_of::<WartoscPdh>());
+        self.bufor.clear();
+        self.bufor.resize(miejsc, WartoscPdh { nazwa: std::ptr::null(), stan: 0, liczba: 0.0 });
+        bajtow = (miejsc * size_of::<WartoscPdh>()) as u32;
+        // SAFETY: bufor ma co najmniej `bajtow` bajtów i właściwe wyrównanie.
+        if unsafe { PdhGetFormattedCounterArrayW(l, PDH_FMT_DOUBLE, &mut bajtow, &mut ile, self.bufor.as_mut_ptr()) } != 0 {
+            return None;
+        }
+        // stan 0 i 1 to dane ważne; program, który dopiero ruszył, nie ma jeszcze poprzedniej próbki
+        Some(self.bufor[..(ile as usize).min(miejsc)].iter().filter(|w| w.stan <= 1 && !w.nazwa.is_null() && w.liczba.is_finite()).map(|w| {
+            // SAFETY: nazwa zakończona zerem leży w tym samym buforze.
+            let n = unsafe { (0..).take_while(|&i| *w.nazwa.add(i) != 0).map(|i| *w.nazwa.add(i)).collect::<Vec<u16>>() };
+            (String::from_utf16_lossy(&n), w.liczba)
+        }).collect())
+    }
+}
+
+impl Drop for Pdh {
+    fn drop(&mut self) {
+        // SAFETY: zamykane raz.
+        unsafe { PdhCloseQuery(self.zapytanie) };
     }
 }
 

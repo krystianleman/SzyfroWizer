@@ -49,6 +49,10 @@ class Strona:
         return self.p.evaluate("c => Atrapa.polecenia.filter(x => x.cmd === c)", cmd)
     def upusc(self, *p):
         self.p.evaluate("p => Atrapa.upusc(p)", list(p))
+    def pytanie(self, odpowiedz="Zostaw pliki"):
+        """Pytanie o usunięcie źródeł: jest przy każdym pakowaniu z zaznaczoną opcją, czyli domyślnie."""
+        self.p.get_by_role("heading", name="Usunąć pliki po spakowaniu?").wait_for()
+        self.dialog().get_by_role("button", name=odpowiedz, exact=True).click()
     def dialog(self):
         return self.p.locator("dialog[open]").last
     def zrzut(self, n):
@@ -153,6 +157,7 @@ def archiwum_jak_folder(s):
     d.get_by_role("button", name="Rozpakuj", exact=True).click()
     r = s.polecenia("rozpakuj")[-1]
     assert sorted(r["wybrane"]) == ["dokumenty/2024/faktura 1.pdf", "dokumenty/2024/faktura 2.pdf"], r
+    assert r["wewnetrzne"] is False   # wybrane pliki rozpakowują się dosłownie
     assert r["haslo"] == "tajne123" and r["po_sukcesie"] == "zostaw" and r["cel"] == "D:\\Archiwa\\tajne"
 
 
@@ -195,6 +200,31 @@ def upuszczenie_kilku_archiwow(s):
 
 
 @test
+def archiwum_w_archiwum(s):
+    """Opcja domyślnie włączona i zapamiętywana, także dla „Rozpakuj tutaj”; karta mówi, co rozpakowano z wnętrza."""
+    s.p.evaluate("Atrapa.predkosc = 5000; Atrapa.wewnetrzne = ['środek.7z']")
+    a, OPCJA = "D:\\Archiwa\\projekt.7z", "Od razu rozpakuj archiwum z wnętrza"
+    s.upusc(a)
+    d = s.dialog()
+    assert d.get_by_label(OPCJA).is_checked()
+    s.zrzut("05a_archiwum_w_archiwum")
+    d.get_by_role("button", name="Rozpakuj", exact=True).click()
+    s.p.get_by_text("Rozpakowano też archiwum z wnętrza: środek.7z.").wait_for()
+    assert s.polecenia("rozpakuj")[-1]["wewnetrzne"] is True
+    s.p.evaluate("Atrapa.wewnetrzne = []; Atrapa.uwagaWnetrza = 'archiwum z wnętrza „środek.7z” zostało nierozpakowane (potrzebne jest inne hasło lub klucz)'")
+    s.p.evaluate("Atrapa.akcja('rozpakuj-tutaj', [%s])" % json.dumps(a))
+    s.p.get_by_text("Archiwum z wnętrza „środek.7z” zostało nierozpakowane").wait_for()
+    assert s.polecenia("rozpakuj")[-1]["wewnetrzne"] is True
+    s.upusc(a)
+    s.dialog().get_by_label(OPCJA).uncheck()
+    s.dialog().get_by_role("button", name="Rozpakuj", exact=True).click()
+    s.czekaj("Atrapa.polecenia.filter(x => x.cmd === 'rozpakuj').length === 3")
+    s.p.evaluate("Atrapa.akcja('rozpakuj-tutaj', [%s])" % json.dumps(a))
+    s.czekaj("Atrapa.polecenia.filter(x => x.cmd === 'rozpakuj').length === 4")
+    assert [x["wewnetrzne"] for x in s.polecenia("rozpakuj")] == [True, True, False, False]
+
+
+@test
 def upuszczenie_mieszanki(s):
     s.upusc("D:\\Archiwa\\projekt.7z", "D:\\notatki.txt")
     s.p.get_by_role("heading", name="Co zrobić z upuszczonymi plikami?").wait_for()
@@ -214,6 +244,8 @@ def pakowanie_prognoza_i_tryb_odwrotny(s):
     d = s.dialog()
     d.locator(".prognoza tbody tr").nth(12).wait_for()
     s.zrzut("08_kompresja")
+    assert d.locator(".prognoza tbody td:nth-child(2)").all_inner_texts() == ["–"] + ["Zstandard"] * 4 + ["LZMA2"] * 5 + ["CM"] * 3
+    assert "Poziom 6: mocny, LZMA2" in d.inner_text()
     # zmiana dysku docelowego liczy prognozę od nowa, zmiana folderu na tym samym dysku nie
     def policzone(n):
         s.czekaj("n => Atrapa.polecenia.filter(x => x.cmd === 'prognoza').length === n", arg=n)
@@ -251,6 +283,7 @@ def pakowanie_prognoza_i_tryb_odwrotny(s):
     d.get_by_role("tab", name="Cel").click()
     s.zrzut("10_cel")
     d.get_by_role("button", name="Spakuj", exact=True).click()
+    s.pytanie()
     c = s.polecenia("spakuj")[-1]
     assert c["cel"] == "D:\\Projekty\\nagranie.szw" and c["poziom"] == 7 and c["szyfr"] == "" and c["naprawa"] == 3 and c["test_po"] is True, c
     pola = "wejscie cel format poziom duplikaty wnetrze filtry naprawa szyfr kdf sila haslo plik_klucz klucze haslo_klucza bez_hasla ukryj_nazwy slownik_mb watki ram_mb test_po czesci_mb id cmd".split()
@@ -283,6 +316,8 @@ def szyfrowanie_i_tajnosc_hasel(s):
     s.dialog().get_by_role("button", name="Zapisz", exact=True).click()
     d = s.dialog()
     d.get_by_role("button", name="Zaszyfruj", exact=True).click()
+    assert "Bez hasła lub klucza nie odzyskasz" in s.dialog().inner_text()
+    s.pytanie()
     c = s.polecenia("zaszyfruj")[-1]
     assert c["szyfr"] == "aes-gcm-256+xchacha20+serpent-256" and c["poziom"] == 0 and c["haslo"].startswith("SEKRET"), c
     pamiec = s.p.evaluate("JSON.stringify(localStorage) + JSON.stringify(sessionStorage) + document.documentElement.outerHTML")
@@ -318,6 +353,7 @@ def zamykanie_kluczem(s):
     n.get_by_role("button", name="Użyj tego klucza").click()
     s.zrzut("14_kluczem")
     s.dialog().get_by_role("button", name="Zaszyfruj", exact=True).click()
+    s.pytanie()
     s.czekaj("Atrapa.polecenia.some(x => x.cmd === 'zaszyfruj')")
     c = s.polecenia("zaszyfruj")[-1]
     assert c["klucze"] == ["E:\\Kopie\\ja.szwklucz"] and c["haslo"] == "", c
@@ -344,6 +380,7 @@ def bez_hasla(s):
     d.get_by_text("Kopia klucza została zapisana").wait_for()
     assert s.polecenia("klucz_komputera_kopia")[-1]["prywatny"] == "E:\\Kopie\\tu.szwklucz"
     d.get_by_role("button", name="Zaszyfruj", exact=True).click()
+    s.pytanie()
     s.czekaj("Atrapa.polecenia.some(x => x.cmd === 'zaszyfruj')")
     c = s.polecenia("zaszyfruj")[-1]
     assert c["bez_hasla"] == "komputer" and c["haslo"] == "" and c["klucze"] == [] and c["szyfr"] == "xchacha20" and "bez" not in c, c
@@ -356,6 +393,7 @@ def bez_hasla(s):
     assert "Nie używaj tego do poufnych plików" in d.inner_text() and not d.get_by_role("button", name="kopię").is_visible()
     s.zrzut("14b_otwarte")
     d.get_by_role("button", name="Zaszyfruj", exact=True).click()
+    s.pytanie()
     s.czekaj("Atrapa.polecenia.filter(x => x.cmd === 'zaszyfruj').length === 2")
     assert s.polecenia("zaszyfruj")[-1]["bez_hasla"] == "otwarte"
     # powrót do hasła: znacznik „bez hasła” nie zostaje
@@ -367,6 +405,7 @@ def bez_hasla(s):
     d.get_by_label("Hasło", exact=True).fill("abc")
     d.get_by_label("Powtórz hasło").fill("abc")
     d.get_by_role("button", name="Zaszyfruj", exact=True).click()
+    s.pytanie()
     s.czekaj("Atrapa.polecenia.filter(x => x.cmd === 'zaszyfruj').length === 3")
     c = s.polecenia("zaszyfruj")[-1]
     assert c["bez_hasla"] == "" and c["haslo"] == "abc", c
@@ -439,9 +478,44 @@ def formaty_obce(s):
     d.get_by_label("Hasło", exact=True).fill("x1")
     d.get_by_label("Powtórz hasło").fill("x1")
     d.get_by_role("button", name="Spakuj", exact=True).click()
+    s.pytanie()
     s.czekaj("Atrapa.polecenia.some(x => x.cmd === 'spakuj')")
     c = s.polecenia("spakuj")[-1]
     assert c["cel"].endswith("\\Umowy.zip") and c["format"] == "zip" and c["naprawa"] == 0 and c["haslo"] == "x1" and c["poziom"] <= 9, c
+
+
+@test
+def metoda_przy_poziomie(s):
+    """Nazwa metody idzie za formatem i poziomem, a okno 640 px nie dostaje poziomego paska."""
+    s.folder("Dane (D:)", "Projekty")
+    s.wiersz("nagranie.wav").click()
+    s.p.click("[data-akcja=spakuj]")
+    d = s.dialog()
+    d.locator(".prognoza tbody tr").nth(12).wait_for()
+    napis, suwak = d.locator("p.etykieta", has_text="Poziom"), d.locator(".suwak")
+    def poziom(n):
+        suwak.evaluate("(e, n) => { e.value = n; e.dispatchEvent(new Event('input')); }", n)
+        return d.locator(".zakladka:visible p.etykieta").first.inner_text()
+    assert poziom(0) == "Poziom 0: bez kompresji"
+    assert poziom(4) == "Poziom 4: szybki, Zstandard"
+    assert poziom(9) == "Poziom 9: mocny, LZMA2"
+    assert poziom(10) == "Poziom 10: ekstremalny, CM (mieszanie modeli), rozpakowanie trwa tyle co pakowanie"
+    assert suwak.get_attribute("aria-valuetext") == napis.inner_text()
+    s.p.set_viewport_size({"width": 640, "height": 480})
+    m = d.evaluate("d => [...d.querySelectorAll('.d-tresc, .prognoza')].map(e => e.scrollWidth - e.clientWidth)")
+    assert max(m) <= 0, m
+    s.zrzut("08_kompresja_640")
+    s.p.set_viewport_size({"width": 1240, "height": 780})
+    for f, zero, szosty in [("zip", "bez kompresji", "mocny, Deflate"), ("7z", "bez kompresji", "mocny, LZMA2"), ("tar.gz", "bez kompresji", "mocny, Deflate"),
+                            ("tar.xz", "najszybszy, LZMA2", "mocny, LZMA2"), ("tar.zst", "najszybszy, Zstandard", "mocny, Zstandard")]:
+        d.get_by_role("tab", name="Cel").click()
+        d.get_by_label("Format", exact=True).select_option(f)
+        d.get_by_role("tab", name="Kompresja").click()
+        assert (poziom(0), poziom(6)) == ("Poziom 0: " + zero, "Poziom 6: " + szosty), (f, poziom(0), poziom(6))
+    d.get_by_role("tab", name="Cel").click()
+    d.get_by_label("Format", exact=True).select_option("tar")
+    d.get_by_role("tab", name="Kompresja").click()
+    assert poziom(6) == "TAR nie kompresuje, poziom nic nie zmienia"
 
 
 @test
@@ -523,49 +597,143 @@ def uklad_dolny_pasek(s):
 
 @test
 def usuwanie_zrodel(s):
-    """Opcja jest wyłączona, niezapamiętywana i wymusza test odczytu."""
+    """Opcja jest domyślnie zaznaczona, niezapamiętywana, wymusza test odczytu i zawsze pyta przed pakowaniem."""
     s.p.evaluate("Atrapa.predkosc = 5000")
     s.folder("Dane (D:)", "Projekty")
+    OPCJA = "Usuń pliki źródłowe po archiwizacji"
     def okno(n):
         s.wiersz(n).click()
         s.p.click("[data-akcja=spakuj]")
         d = s.dialog()
         d.get_by_role("tab", name="Ochrona").click()
-        d.get_by_label("Po zakończeniu sprawdź").uncheck()
+        t = d.get_by_label("Po zakończeniu sprawdź")
+        assert t.is_checked() and t.is_disabled()
         d.get_by_role("tab", name="Cel").click()
-        o = d.get_by_label("Usuń pliki źródłowe po archiwizacji")
-        assert not o.is_checked()
+        o = d.get_by_label(OPCJA)
+        assert o.is_checked() and o.is_enabled()
         return d, o
+    pakuj = lambda d: d.get_by_role("button", name="Spakuj", exact=True).click()
     d, o = okno("Umowy")
-    o.check()
     s.zrzut("10a_usun_zrodla")
-    d.get_by_role("tab", name="Ochrona").click()
-    t = d.get_by_label("Po zakończeniu sprawdź")
-    assert t.is_checked() and t.is_disabled()
-    d.get_by_role("tab", name="Cel").click()
     d.get_by_label("Folder", exact=True).fill("D:\\Projekty\\Umowy")
-    d.get_by_role("button", name="Spakuj", exact=True).click()
+    pakuj(d)
     d.get_by_text("Archiwum powstałoby w folderze, który ma zostać usunięty").wait_for()
     assert not s.polecenia("spakuj")
     d.get_by_label("Folder", exact=True).fill("D:\\Projekty")
-    d.get_by_role("button", name="Spakuj", exact=True).click()
+    # „Wróć” i Esc niczego nie zlecają, ustawienia zostają otwarte
+    pakuj(d)
+    s.p.get_by_role("heading", name="Usunąć pliki po spakowaniu?").wait_for()
+    assert "D:\\Projekty\\Umowy" in s.dialog().inner_text() and "szyfrowane" not in s.dialog().inner_text()
+    s.zrzut("10b_pytanie")
+    # w trakcie pytania lista plików nie może urosnąć
+    s.upusc("D:\\notatki.txt")
+    s.p.get_by_text("Dokończ najpierw otwarte okienko").wait_for()
+    s.pytanie("Wróć")
+    pakuj(d)
+    s.p.get_by_role("heading", name="Usunąć pliki po spakowaniu?").wait_for()
+    s.p.keyboard.press("Escape")
+    s.p.wait_for_timeout(100)
+    assert not s.polecenia("spakuj") and d.get_by_label("Nazwa archiwum").is_visible()
+    pakuj(d)
+    s.pytanie("Usuń po spakowaniu")
     s.p.get_by_text("Pliki źródłowe przeniesione do Kosza.").wait_for()
     s.zrzut("16e_zrodla_usuniete")
     c = s.polecenia("spakuj")[-1]
-    assert c["po_sukcesie"] == "kosz" and c["test_po"] is True, c
+    assert c["po_sukcesie"] == "kosz" and c["test_po"] is True and c["wejscie"] == ["D:\\Projekty\\Umowy"], c
     s.czekaj("![...document.querySelectorAll('.wiersz:not([hidden]) .nazwa span')].some(x => x.textContent === 'Umowy')")
     assert "po_sukcesie" not in s.p.evaluate("JSON.stringify(localStorage)")
     # silnik odmówił: karta mówi dlaczego
     s.p.evaluate("Atrapa.zmienione = true")
     d, o = okno("Strona")
-    o.check()
-    d.get_by_role("button", name="Spakuj", exact=True).click()
+    pakuj(d)
+    s.pytanie("Usuń po spakowaniu")
     s.p.get_by_text("Pliki źródłowe zostały, bo w trakcie pakowania").wait_for()
-    # bez zaznaczenia polecenie nie ma tego pola
+    # „Zostaw pliki”: polecenie nie ma tego pola
     d, o = okno("nagranie.wav")
-    d.get_by_role("button", name="Spakuj", exact=True).click()
+    pakuj(d)
+    s.pytanie()
     s.czekaj("Atrapa.polecenia.filter(x => x.cmd === 'spakuj').length === 3")
     assert "po_sukcesie" not in s.polecenia("spakuj")[-1]
+    # odznaczone: bez pytania, a test odczytu znowu można wyłączyć
+    d, o = okno("prezentacja.pptx")
+    o.uncheck()
+    d.get_by_role("tab", name="Ochrona").click()
+    d.get_by_label("Po zakończeniu sprawdź").uncheck()
+    pakuj(d)
+    s.czekaj("Atrapa.polecenia.filter(x => x.cmd === 'spakuj').length === 4")
+    c = s.polecenia("spakuj")[-1]
+    assert "po_sukcesie" not in c and c["test_po"] is False, c
+    okno("nagranie.wav")   # następnym razem znowu zaznaczone, mimo zapamiętanego wyłączenia testu
+
+
+@test
+def usuwanie_niemozliwe(s):
+    """Cały dysk, pendrive i sieć: opcja wyłączona z wyjaśnieniem i bez pytania, na które silnik i tak by odmówił."""
+    for sciezka, opis in (("D:\\", "Całego dysku nie można"), ("E:\\Kopie", "nie ma Kosza"), ("\\\\nas\\dane\\x", "nie ma Kosza")):
+        s.p.evaluate("p => { import('./ustawienia.js').then(m => m.oknoPakowania([p])); }", sciezka)
+        d = s.p.locator("dialog[open]")
+        d.get_by_role("tab", name="Cel").click()
+        d.get_by_text(opis).wait_for()
+        o = d.get_by_label("Usuń pliki źródłowe po archiwizacji")
+        assert o.is_disabled() and not o.is_checked(), sciezka
+        d.get_by_role("tab", name="Ochrona").click()
+        assert d.get_by_label("Po zakończeniu sprawdź").is_enabled()
+        if sciezka.startswith("E:"):
+            d.get_by_role("button", name="Spakuj", exact=True).click()
+            s.czekaj("Atrapa.polecenia.some(x => x.cmd === 'spakuj')")
+            assert "po_sukcesie" not in s.polecenia("spakuj")[-1]
+        else:
+            s.p.keyboard.press("Escape")
+        s.czekaj("!document.querySelector('dialog[open]')")
+
+
+@test
+def dyski_w_pasku(s):
+    """Pasek boczny: wolne i zajęte miejsce, odświeżane bez zwijania folderów; dyski dołożone i odłączone."""
+    GB = 1073741824
+    w = lambda: [x.replace("\xa0", " ") for x in s.p.locator("#drzewo .pojemnosc:visible span").all_inner_texts()]
+    assert w() == ["wolne 81 GB, zajęte 395 GB", "wolne 640 GB, zajęte 1,2 TB", "wolne 20 GB, zajęte 38 GB"], w()
+    assert abs(s.p.evaluate("parseFloat(document.querySelector('.zajetosc i').style.width)") - 395 / 476 * 100) < .1
+    assert s.p.evaluate("[...document.querySelectorAll('.pojemnosc span')].every(e => e.scrollWidth <= e.clientWidth)")
+    s.zrzut("02_dyski")
+    d = s.p.get_by_role("tree", name="Foldery")
+    d.get_by_text("Dane (D:)").dblclick()
+    d.get_by_text("Projekty").wait_for()
+    # samo z siebie, w ciągu kilku sekund: mało miejsca, nowy dysk, odłączony dysk
+    s.p.evaluate("""g => { Atrapa.dyski = [Atrapa.dyski[0], { ...Atrapa.dyski[1], wolne: 90 * g },
+      { sciezka: 'G:\\\\', nazwa: '', rodzaj: 'sieciowy', wolne: 0, calosc: 0 }, { sciezka: 'H:\\\\', nazwa: 'Pendrive', rodzaj: 'wymienny', wolne: 5 * g, calosc: 8 * g }]; }""", GB)
+    d.get_by_text("Pendrive (H:)").wait_for()
+    assert w()[1:] == ["wolne 90 GB, zajęte 1,7 TB", "wolne 5 GB, zajęte 3 GB"], w()
+    assert d.get_by_text("(E:)").count() == 0 and d.get_by_text("Dysk sieciowy (G:)").is_visible()
+    assert s.p.evaluate("[...document.querySelectorAll('.pojemnosc')].map(e => e.classList.contains('malo'))") == [False, True, False, False]
+    assert d.get_by_text("Projekty").is_visible(), "odświeżenie zwinęło folder"
+    kol = s.p.evaluate("[...document.querySelectorAll('#drzewo > li')].filter(x => x._cel).slice(-4).map(x => x._cel.sciezka[0]).join('')")
+    assert kol == "CDGH", kol
+    # w tle nie pyta
+    s.p.evaluate("Atrapa.emituj('widocznosc', false)")
+    n = s.p.evaluate("Atrapa.pytaniaODyski")
+    s.p.wait_for_timeout(5500)
+    assert s.p.evaluate("Atrapa.pytaniaODyski") == n
+    s.p.evaluate("Atrapa.emituj('widocznosc', true)")
+    s.czekaj("n => Atrapa.pytaniaODyski > n", arg=n)
+
+
+@test
+def mierniki_cztery(s):
+    """CPU, RAM, GPU i dysk; pasek płynie przez całą sekundę między próbkami; brak karty nie psuje reszty."""
+    s.p.evaluate("Atrapa.bieg = 3")
+    dl = lambda: s.p.inner_text("#mierniki").replace("\xa0", " ")
+    s.czekaj("document.querySelector('#mierniki').textContent.includes('Dysk D:52%')")
+    assert re.findall(r"CPU|RAM|GPU|Dysk", dl()) == ["CPU", "RAM", "GPU", "Dysk"] and "7%" in dl() and "140 MB/s" in dl(), dl()
+    assert s.p.evaluate("getComputedStyle(document.querySelector('.miernik i')).transitionDuration") == "1s"
+    s.zrzut("41_mierniki")
+    s.p.evaluate("Atrapa.mierniki = { gpu: null, dysk: { nazwa: 'C: E: F:', procent: 100, szybkosc: 7.2e9 } }")
+    s.czekaj("document.querySelector('#mierniki').textContent.includes('Dysk C: E: F:100%')")
+    assert "brak danych" in dl()
+    assert s.p.evaluate("[...document.querySelectorAll('#mierniki dd, #mierniki dt')].every(e => e.scrollWidth <= e.clientWidth + 1)")
+    s.p.evaluate("Atrapa.mierniki = { gpu: 0, dysk: null }")
+    s.czekaj("document.querySelector('#mierniki').textContent.endsWith('Dyskbrak danych')")
+    assert "0%" in dl()
 
 
 @test
@@ -733,6 +901,7 @@ def przeciaganie_na_zewnatrz(s):
 def animacje_stoja_gdy_zasloniete(s):
     s.p.evaluate("Atrapa.bieg = 3")
     s.czekaj("document.querySelector('#bieg-nazwa').textContent === 'Sprint'")
+    s.czekaj("document.querySelector('#bieg-procent').textContent === '72%'")
     # przy postaci tylko nazwa biegu i procent, bez opisu powodu
     assert s.p.inner_text(".bieg").strip() == "Sprint 72%", s.p.inner_text(".bieg")
     s.zrzut("40_bieg")
@@ -775,6 +944,9 @@ def to_samo_archiwum_dwa_razy(s):
     klik = "ile => { const b = [...document.querySelectorAll('dialog .d-dol button')].find(x => x.textContent === 'Spakuj'); for (let i = 0; i < ile; i++) b.click(); }"
     okno()
     s.p.evaluate(klik, 2)
+    s.p.wait_for_timeout(100)
+    assert s.p.get_by_role("heading", name="Usunąć pliki po spakowaniu?").count() == 1
+    s.pytanie()
     s.czekaj("!document.querySelector('dialog[open]')")
     s.p.wait_for_timeout(200)
     assert len(s.polecenia("spakuj")) == 1, s.polecenia("spakuj")
@@ -784,6 +956,7 @@ def to_samo_archiwum_dwa_razy(s):
     assert len(s.polecenia("spakuj")) == 1
     s.dialog().get_by_label("Nazwa archiwum").fill("notatki druga")
     s.p.evaluate(klik, 1)
+    s.pytanie()
     s.czekaj("Atrapa.polecenia.filter(x => x.cmd === 'spakuj').length === 2")
 
 
@@ -957,6 +1130,9 @@ def wyglad(b, adres):
         n = p.evaluate("(() => { const d = document.querySelector('dialog').getBoundingClientRect(); return d.left >= 0 && d.top >= 0 && d.right <= innerWidth && d.bottom <= innerHeight; })()")
         assert n, f"okienko wystaje: {nazwa}"
         p.locator("dialog").get_by_role("button", name="Spakuj", exact=True).click()
+        p.get_by_role("button", name="Zostaw pliki").wait_for()
+        p.screenshot(path=str(ZRZUTY / f"32_{nazwa}_pytanie.png"))
+        p.get_by_role("button", name="Zostaw pliki").click()
         p.wait_for_timeout(2500)
         p.screenshot(path=str(ZRZUTY / f"31_{nazwa}.png"))
         assert p.evaluate("document.documentElement.scrollWidth <= innerWidth && document.getElementById('lista').scrollWidth <= document.getElementById('lista').clientWidth"), f"poziomy pasek: {nazwa}"

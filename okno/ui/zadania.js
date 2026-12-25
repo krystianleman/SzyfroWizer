@@ -171,8 +171,10 @@ function wynik(z, w, pisz) {
     pokaz(w.plik || z.cmd.cel);
   } else if (z.rodzaj === "rozpakuj" || z.rodzaj === "odszyfruj") {
     pisz("", el("strong", {}, plikow(w.plikow || 0)), `, ${bajty(w.bajtow || 0)}${wCzasie}`);
+    if (w.wewnetrzne?.length) pisz("", `Rozpakowano też archiwum z wnętrza: ${w.wewnetrzne.join(", ")}.`);
     if (w.archiwum_usuniete) pisz("dobrze", "Archiwum przeniesione do Kosza.");
     else if (z.cmd.po_sukcesie === "kosz") { z.uwagi = true; pisz("uwaga", w.uwaga ? w.uwaga[0].toUpperCase() + w.uwaga.slice(1) + "." : "Archiwum zostało na miejscu."); }
+    else if (w.uwaga) { z.uwagi = true; pisz("uwaga", w.uwaga[0].toUpperCase() + w.uwaga.slice(1) + "."); }
     listaUwag(z, w.pominiete, (n) => `Pominięto ${plikow(n)}`);
     pokaz(w.folder || z.cmd.cel, "Otwórz folder");
   } else if (z.rodzaj === "sprawdz") {
@@ -335,17 +337,22 @@ function zastepnik(miejsce) {
   miejsce.append(ikona("archiwum"), n);
   return { bieg: (b) => (n.textContent = b), stop() {}, start() {} };
 }
-function miernik(nazwa) {
-  const moje = el("i", { class: "moje" }), inne = el("i", { class: "inne" }), tekst = el("dd", {});
-  return { el: el("div", {}, el("dt", {}, nazwa), el("dd", { class: "miernik", "aria-hidden": "true" }, moje, inne), tekst), moje, inne, tekst };
+function miernik(nazwa, opis) {
+  const moje = el("i", { class: "moje" }), inne = el("i", { class: "inne" }), tekst = el("dd", {}), dt = el("dt", {}, nazwa);
+  return { el: el("div", { title: opis }, dt, el("dd", { class: "miernik", "aria-hidden": "true" }, moje, inne), tekst), moje, inne, tekst, dt };
 }
+/** Bieg od razu, bo to stan. Liczby daje `mierniki`: próbka co sekundę, średnia z pięciu. */
+let bieg = 0;
 function stan(m) {
-  const b = Math.max(0, Math.min(4, m.bieg | 0));
-  maskotka.bieg(b);
-  naTekst($("bieg-nazwa"), BIEGI[b]);
-  naTekst($("bieg-procent"), b === 0 ? "" : (m.procent | 0) + "%");
+  bieg = Math.max(0, Math.min(4, m.bieg | 0));
+  maskotka.bieg(bieg);
+  naTekst($("bieg-nazwa"), BIEGI[bieg]);
+  if (!bieg) naTekst($("bieg-procent"), "");
+}
+function mierniki(m) {
+  if (bieg) naTekst($("bieg-procent"), (m.moc | 0) + "%");
   const szer = (e, p) => (e.style.width = Math.max(0, Math.min(100, p)) + "%");
-  const { cpu, ram } = mier;
+  const { cpu, ram, gpu, dysk } = mier;
   szer(cpu.moje, m.cpu_my);
   szer(cpu.inne, m.cpu_inne);
   naTekst(cpu.tekst, `${m.cpu_my | 0}%, inne ${m.cpu_inne | 0}%`);
@@ -353,6 +360,12 @@ function stan(m) {
   szer(ram.moje, (m.ram_zajety / c) * 100);
   szer(ram.inne, ((c - m.ram_wolny - m.ram_zajety) / c) * 100);
   naTekst(ram.tekst, `${bajty(m.ram_zajety)}, wolne ${bajty(m.ram_wolny)}`);
+  const jest = (x) => x !== null && x !== undefined;
+  szer(gpu.inne, m.gpu ?? 0);
+  naTekst(gpu.tekst, jest(m.gpu) ? m.gpu + "%" : "brak danych");
+  szer(dysk.inne, m.dysk?.procent ?? 0);
+  naTekst(dysk.dt, m.dysk ? "Dysk " + m.dysk.nazwa : "Dysk");
+  naTekst(dysk.tekst, m.dysk ? `${m.dysk.procent}%, ${bajty(m.dysk.szybkosc)}/s` : "brak danych");
 }
 
 export function widocznosc(widac) {
@@ -369,13 +382,20 @@ export function przerwane() {
 
 export async function start(opcje) {
   ({ naKoniec, ponownie } = opcje);
-  mier = { cpu: miernik("CPU"), ram: miernik("RAM") };
-  $("mierniki").replaceChildren(mier.cpu.el, mier.ram.el);
+  const srednia = " Średnia z 5 sekund.";
+  mier = {
+    cpu: miernik("CPU", "SzyfroWizer i pozostałe programy." + srednia),
+    ram: miernik("RAM", "Pamięć zajęta przez zadania i wolna w komputerze." + srednia),
+    gpu: miernik("GPU", "Karta graficzna, razem wszystkie programy. SzyfroWizer z niej nie korzysta." + srednia),
+    dysk: miernik("Dysk", "Najbardziej zajęty dysk: ile czasu pracuje oraz odczyt i zapis razem, wszystkie programy." + srednia),
+  };
+  $("mierniki").replaceChildren(...Object.values(mier).map((m) => m.el));
   $("wyczysc").onclick = () => [...$("zakonczone").children].forEach((k) => usun(k._z));
   Silnik.on("postep", postep);
   Silnik.on("czeka", czeka);
   Silnik.on("kolejka", kolejkaGrupy);
   Silnik.on("stan", stan);
+  Silnik.on("mierniki", mierniki);
   Silnik.on("koniec", (m) => zadania.has(m.id) && zakoncz(zadania.get(m.id), m));
   await new Promise((ok) => {
     const s = el("script", { src: "paczek.js" });

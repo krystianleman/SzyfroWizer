@@ -259,6 +259,18 @@ pub fn uruchom() {
     let s = Arc::new(Serwer { k: Default::default(), zmiana: Condvar::new(), reg: regulator::Regulator::start(ram), pam: Pamiec::wczytaj() });
     wypisz(json!({"typ": "gotowy", "wersja": crate::WERSJA}));
     let s2 = s.clone();
+    // osobny wątek: pierwszy odczyt liczników Windows trwa, a postęp zadań nie może na niego czekać
+    std::thread::spawn(move || {
+        let mut m = regulator::Mierniki::nowe();
+        loop {
+            std::thread::sleep(regulator::CO_ILE);
+            if let Ok(mut v) = serde_json::to_value(m.probka(&s2.reg.stan())) {
+                v["typ"] = "mierniki".into();
+                wypisz(v);
+            }
+        }
+    });
+    let s2 = s.clone();
     std::thread::spawn(move || {
         for nr in 0.. {
             std::thread::sleep(Duration::from_millis(250));

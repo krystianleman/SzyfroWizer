@@ -4,6 +4,7 @@ use std::os::windows::fs::MetadataExt;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 use windows_sys::Win32::Storage::FileSystem::*;
 use windows_sys::Win32::System::Diagnostics::Debug::{SetThreadErrorMode, SEM_FAILCRITICALERRORS};
@@ -47,6 +48,40 @@ fn szeroko(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
 
+/// Miejsce na dysku: (wolne, całość) w bajtach; zera, gdy dysk nie odpowiada.
+fn miejsce(sz: &[u16]) -> (u64, u64) {
+    let (mut wolne, mut calosc) = (0, 0);
+    // SAFETY: tekst zakończony zerem, wskaźniki na żywe zmienne
+    unsafe { GetDiskFreeSpaceExW(sz.as_ptr(), &mut wolne, &mut calosc, std::ptr::null_mut()) };
+    (wolne, calosc)
+}
+
+#[derive(Clone, Copy)]
+struct Sieciowy {
+    miejsce: (u64, u64),
+    trwa: bool,
+    kiedy: Option<Instant>,
+}
+static SIECIOWE: Mutex<[Sieciowy; 26]> = Mutex::new([Sieciowy { miejsce: (0, 0), trwa: false, kiedy: None }; 26]);
+
+/// Odłączony dysk sieciowy potrafi czekać kilkadziesiąt sekund, więc pytam go w tle, najwyżej jednym
+/// wątkiem na dysk i co 30 s, a zwracam ostatnią znaną odpowiedź.
+fn miejsce_w_sieci(i: usize, sz: Vec<u16>) -> (u64, u64) {
+    let zamek = || SIECIOWE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = zamek();
+    if !s[i].trwa && s[i].kiedy.is_none_or(|k| k.elapsed() > Duration::from_secs(30)) {
+        s[i].trwa = true;
+        let w = std::thread::Builder::new().spawn(move || {
+            // SAFETY: ustawienie dotyczy tylko tego wątku
+            unsafe { SetThreadErrorMode(SEM_FAILCRITICALERRORS, std::ptr::null_mut()) };
+            let m = miejsce(&sz);
+            zamek()[i] = Sieciowy { miejsce: m, trwa: false, kiedy: Some(Instant::now()) };
+        });
+        s[i].trwa = w.is_ok();
+    }
+    s[i].miejsce
+}
+
 pub fn dyski() -> Vec<Dysk> {
     // SAFETY: wskaźniki na bufory żyjące przez całe wywołanie, rozmiary podane zgodnie z API
     unsafe {
@@ -66,16 +101,17 @@ pub fn dyski() -> Vec<Dysk> {
                 5 => "optyczny",
                 _ => "staly",
             };
-            let (mut nazwa, mut wolne, mut calosc) = (String::new(), 0u64, 0u64);
-            // odłączony dysk sieciowy potrafi czekać kilkadziesiąt sekund, więc go nie pytam
-            if rodzaj != "sieciowy" {
+            let mut nazwa = String::new();
+            let (wolne, calosc) = if rodzaj == "sieciowy" {
+                miejsce_w_sieci(i as usize, sz)
+            } else {
                 let mut buf = [0u16; 261];
                 if GetVolumeInformationW(sz.as_ptr(), buf.as_mut_ptr(), 261, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), 0) != 0 {
                     let k = buf.iter().position(|&z| z == 0).unwrap_or(0);
                     nazwa = String::from_utf16_lossy(&buf[..k]);
                 }
-                GetDiskFreeSpaceExW(sz.as_ptr(), &mut wolne, &mut calosc, std::ptr::null_mut());
-            }
+                miejsce(&sz)
+            };
             w.push(Dysk { sciezka, nazwa, rodzaj, wolne, calosc });
         }
         SetThreadErrorMode(stary, std::ptr::null_mut());
@@ -267,5 +303,23 @@ mod testy {
     fn dyski_maja_pojemnosc() {
         let d = dyski();
         assert!(d.iter().any(|d| d.sciezka == "F:\\" && d.calosc > 0));
+        assert!(d.iter().all(|d| d.wolne <= d.calosc));
+    }
+
+    #[test]
+    fn dysk_sieciowy_nie_blokuje() {
+        // nieistniejący udział: pierwsza odpowiedź jest od razu, prawdziwa przychodzi w tle
+        let sz = szeroko(r"\\127.0.0.1\nie_ma_takiego_udzialu\");
+        let t = Instant::now();
+        assert_eq!(miejsce_w_sieci(25, sz.clone()), (0, 0));
+        assert_eq!(miejsce_w_sieci(25, sz), (0, 0));
+        assert!(t.elapsed() < Duration::from_millis(200));
+        // zwykły folder udaje udział, który odpowiada
+        miejsce_w_sieci(24, szeroko("F:\\"));
+        let koniec = Instant::now() + Duration::from_secs(5);
+        while miejsce_w_sieci(24, vec![0]).1 == 0 {
+            assert!(Instant::now() < koniec, "brak odpowiedzi z wątku");
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 }

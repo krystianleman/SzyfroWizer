@@ -4,6 +4,7 @@
 //! Proces ma priorytet IDLE, więc Windows sam oddaje rdzenie innym programom.
 //! Regulator dokłada do tego liczbę czynnych wątków, przerwy i budżet RAM.
 mod decyzja;
+mod mierniki;
 mod miejsca;
 mod pamiec;
 mod windows;
@@ -11,6 +12,7 @@ mod windows;
 #[cfg(test)]
 mod testy;
 
+pub use mierniki::{Mierniki, Odczyt, CO_ILE};
 pub use pamiec::Rezerwacja;
 
 use decyzja::{decyduj, Decyzja, Konfig, Pomiar, Popyt};

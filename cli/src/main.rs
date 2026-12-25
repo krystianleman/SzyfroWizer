@@ -6,6 +6,7 @@ mod komputer;
 mod polecenia;
 mod serwer;
 mod system;
+mod wewnatrz;
 
 use polecenia::{wykonaj, Pamiec, Polecenie};
 use rdzen::Praca;
@@ -13,8 +14,8 @@ use serde_json::{json, Map, Value};
 use std::process::ExitCode;
 use std::sync::atomic::Ordering::Relaxed;
 
-pub const WERSJA: &str = "1.04";
-const POMOC: &str = "SzyfroWizer 1.04
+pub const WERSJA: &str = "1.05";
+const POMOC: &str = "SzyfroWizer 1.05
 
 szw spakuj ARCHIWUM PLIK...        --poziom 0-12 (6)  --naprawa 0-100 (3)  --format szw|zip|7z|tar|tar.gz|tar.xz|tar.zst
                                    --szyfr NAZWA  --haslo H  --plik-klucz P  --klucz P (.szwklucz lub .szwpub, można powtarzać)
@@ -23,6 +24,7 @@ szw spakuj ARCHIWUM PLIK...        --poziom 0-12 (6)  --naprawa 0-100 (3)  --for
                                    --bez-duplikatow  --bez-wnetrza  --bez-filtrow  --bez-testu
                                    --do-kosza (po udanym teście odczytu pliki źródłowe trafiają do Kosza)
 szw rozpakuj ARCHIWUM FOLDER [NAZWA...]   --kolizja nazwa|nadpisz|pomin  --do-kosza
+                                   --wewnetrzne (gdy w środku jest tylko inne archiwum, ewentualnie z plikiem .txt, rozpakuj od razu także je)
 szw lista ARCHIWUM                 szw info ARCHIWUM            szw sprawdz ARCHIWUM
 szw napraw ARCHIWUM NOWY_PLIK      szw prognoza PLIK...
 szw zaszyfruj ARCHIWUM PLIK...     szw klucz-nowy PLIK.szwklucz  --haslo-klucza H
@@ -72,6 +74,7 @@ fn zbuduj(arg: &[String]) -> Result<(Polecenie, bool), String> {
             "bez_wnetrza" => drop(m.insert("wnetrze".into(), false.into())),
             "bez_filtrow" => drop(m.insert("filtry".into(), false.into())),
             "bez_testu" => drop(m.insert("test_po".into(), false.into())),
+            "wewnetrzne" => drop(m.insert(nazwa, true.into())),
             "do_kosza" => drop(m.insert("po_sukcesie".into(), "kosz".into())),
             _ => {
                 let w = arg.get(i).ok_or(format!("brak wartości dla {a}"))?.clone();
@@ -215,6 +218,9 @@ fn pokaz(cmd: &str, w: &Value) {
     }
     for p in w["pominiete"].as_array().into_iter().flatten() {
         eprintln!("pominięto: {}", p.as_str().unwrap_or(""));
+    }
+    for a in w["wewnetrzne"].as_array().into_iter().flatten() {
+        println!("rozpakowano też archiwum z wnętrza: {}", a.as_str().unwrap_or(""));
     }
     if let Some(n) = w["haslo_domyslne"].as_str() {
         eprintln!("otwarte hasłem domyślnym „{n}”");
