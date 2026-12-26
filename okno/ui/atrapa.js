@@ -55,6 +55,8 @@ const POLECENIA = {
   wybierz: async ({ wybor }) => { Atrapa.wybory.push(wybor); const w = doWybrania; doWybrania = null; return w || (wybor.rodzaj === "zapisz" ? [`D:\\Projekty\\${wybor.nazwa}`] : wybor.rodzaj === "folder" ? ["E:\\Kopie"] : []); },
   przeciagnij: async ({ sciezki }) => { Atrapa.przeciagniete.push(sciezki); return true; },
   pobierz_akcje: async () => Atrapa.akcje.splice(0),
+  api_stan: async () => ({ zgody: { ...Atrapa.zgody }, polecenie: 'claude mcp add --scope user szyfrowizer -- "D:\\Programy\\szw.exe" mcp', wpis: '{\n  "mcpServers": {}\n}', bez_mcp: '"D:\\Programy\\szw.exe" api' }),
+  api_ustaw: async ({ zgody }) => { Atrapa.zgody = zgody; },
   sciezka_programu: async () => "D:\\Programy\\SzyfroWizer.exe",
   dziennik_wpis: async ({ tekst }) => { Atrapa.dziennik.push(tekst); }, dziennik_otworz: async () => { Atrapa.otwarte.push("dziennik"); },
   widzet_ustaw: async (u) => { Atrapa.widzet.ustawienia = u; }, widzet_stan: async (s) => { Atrapa.widzet.stany.push(s); }, przywolaj_okno: async () => { Atrapa.widzet.przywolane++; },
@@ -80,7 +82,7 @@ function startSilnika() {
   if (zyje) return;
   zyje = true;
   (zad = []), (przerwa = false), (plan = null);
-  setTimeout(() => wyslij({ typ: "gotowy", wersja: "1.07 (atrapa)" }), 10);
+  setTimeout(() => wyslij({ typ: "gotowy", wersja: "1.08 (atrapa)" }), 10);
   clearInterval(zegar);
   zegar = setInterval(krok, 250);
 }
@@ -218,7 +220,7 @@ export const Atrapa = (window.Atrapa = {
   zapisane: [], dziennik: [], // zadania po poprzednim silniku, wpisy dziennika błędów
   stoi: (id, powod, blad) => { zad.find((z) => z.id === id).stoi = true; wyslij({ typ: "przerwane", id, powod, blad, od_miejsca: true }); }, plan: (p) => wyslij({ typ: "plan", plan: (plan = p) }),
   przerwa: (wznow_o) => { przerwa = true; wyslij({ typ: "przerwa", trwa: true, powod: "plan", wznow_o }); },
-  plany, polecenia: [], otwarte: [], wybory: [], przeciagniete: [], akcje: [], ile: 0, predkosc: 90, naraz: 3, bieg: undefined, plik: "", uszkodzone: "do_naprawy",
+  zgody: { okno: true, kosz: true, nadpisywanie: true, usuwanie: true, wylaczanie: false }, plany, polecenia: [], otwarte: [], wybory: [], przeciagniete: [], akcje: [], ile: 0, predkosc: 90, naraz: 3, bieg: undefined, plik: "", uszkodzone: "do_naprawy",
   upusc: (paths) => { upuszczenie({ type: "enter", paths, position: { x: 1, y: 1 } }); setTimeout(() => upuszczenie({ type: "drop", paths, position: { x: 1, y: 1 } }), 30); },
   nad: (paths) => upuszczenie({ type: "enter", paths }), poza: () => upuszczenie({ type: "leave" }),
   awaria: (kod = 101, szczegoly = "thread 'main' panicked") => { const k = kanal; Atrapa.zapisane = Atrapa.gubi ? [] : zad.map(({ cmd, archiwum, cel, wejscie, format, karta, zrobione, wszystko }) => ({ cmd, archiwum, cel, wejscie, format, karta, zrobione, wszystko })); zyje = false; k.onmessage({ typ: "silnik_koniec", kod, szczegoly }); },

@@ -287,6 +287,7 @@ dialog::backdrop { background: rgb(12 20 26 / .45); }
 
 .grupa > legend, .etykieta { font: 600 14px var(--opis); margin-bottom: 7px; padding: 0; display: block; }
 .pomoc { color: var(--drugi); font-size: 13px; max-width: 72ch; }
+pre.do-kopiowania { margin: 6px 0; padding: 10px 12px; background: var(--pow2); border: 1px solid var(--linia); border-radius: 8px; font: 12.5px/1.5 Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .pole { display: grid; gap: 5px; }
 .pole > .etykieta { margin: 0; }
 .rzad { display: flex; gap: 8px; align-items: end; flex-wrap: wrap; }

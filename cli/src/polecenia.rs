@@ -35,6 +35,8 @@ pub struct Polecenie {
     pub kdf: String,
     pub sila: u8,
     pub haslo: String,
+    /// zamiast hasła: nazwa albo numer hasła domyślnego
+    pub haslo_nazwa: String,
     pub plik_klucz: String,
     pub klucz: String,
     pub klucze: Vec<String>,
@@ -92,7 +94,7 @@ impl Default for Polecenie {
         let s = String::new;
         Polecenie {
             cmd: s(), id: s(), wejscie: vec![], archiwum: s(), cel: s(), format: "szw".into(), poziom: 6, duplikaty: true, wnetrze: true,
-            filtry: true, turbo: false, naprawa: 3, szyfr: s(), kdf: "argon2id".into(), sila: 1, haslo: s(), plik_klucz: s(), klucz: s(), klucze: vec![],
+            filtry: true, turbo: false, naprawa: 3, szyfr: s(), kdf: "argon2id".into(), sila: 1, haslo: s(), haslo_nazwa: s(), plik_klucz: s(), klucz: s(), klucze: vec![],
             haslo_klucza: s(), bez_hasla: s(), ukryj_nazwy: true, slownik_mb: 0, watki: 0, ram_mb: 0, test_po: true, czesci_mb: 0, wybrane: None,
             kolizja: "nazwa".into(), wewnetrzne: false, po_sukcesie: s(), grupa: s(), grupa_ile: 0, nowe_haslo: s(), nowy_klucz: s(), nr: 0, prywatny: s(), odcisk: s(),
             ids: vec![], rozszerzenia: vec![], wlacz: true, okno_exe: s(),
@@ -556,6 +558,11 @@ fn z_domyslnym(p: &Polecenie, pr: &Praca, pam: &Pamiec) -> Wynik<Value> {
 }
 
 pub fn wykonaj(p: &Polecenie, pr: &Praca, pam: &Pamiec) -> Wynik<Value> {
+    let z_listy;
+    let p = if p.haslo_nazwa.is_empty() { p } else {
+        z_listy = Polecenie { haslo: hasla::po_nazwie(&p.haslo_nazwa)?, haslo_nazwa: String::new(), ..p.clone() };
+        &z_listy
+    };
     [&p.haslo, &p.haslo_klucza, &p.nowe_haslo].into_iter().for_each(|h| dziennik::tajne(h));
     if matches!(p.cmd.as_str(), "rozpakuj" | "odszyfruj" | "sprawdz" | "lista" | "info") { z_domyslnym(p, pr, pam) } else { wykonaj_z(p, pr, pam) }
 }

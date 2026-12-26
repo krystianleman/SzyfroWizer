@@ -88,6 +88,17 @@ pub fn pokaz(id: &str) -> Wynik<Value> {
     czytaj()?.into_iter().find(|x| x.id == id).map(|x| json!({"haslo": x.haslo})).ok_or("nie ma takiego hasła".into())
 }
 
+/// Hasło wskazane przez API nazwą albo numerem, żeby nie trzeba było go podawać wprost.
+pub fn po_nazwie(n: &str) -> Wynik<String> {
+    let h = czytaj()?;
+    let mut w = h.iter().filter(|x| x.nazwa == n);
+    match (w.next(), w.next()) {
+        (Some(x), None) => Ok(x.haslo.clone()),
+        (Some(_), _) => blad(format!("na liście jest kilka haseł o nazwie „{n}”, podaj numer")),
+        _ => h.iter().find(|x| x.id.to_string() == n).map(|x| x.haslo.clone()).ok_or(format!("na liście haseł domyślnych nie ma „{n}”")),
+    }
+}
+
 pub enum Proba {
     /// hasło niepotrzebne, podane przez użytkownika albo nie ma czego próbować
     Zbedna,

@@ -1,6 +1,7 @@
 //! SzyfroWizer – okno programu. Cała praca na archiwach dzieje się w `szw.exe serwer`;
 //! tutaj jest tylko łącznik: silnik <-> interfejs, foldery, okna wyboru, wywołania z Eksploratora.
 pub mod akcje;
+pub mod api;
 pub mod pliki;
 pub mod silnik;
 pub mod widocznosc;
@@ -34,6 +35,8 @@ struct Program {
     widzet: AtomicBool,
     /// zadania w toku; bez nich minimalizacja jest zwykła
     czynne: AtomicBool,
+    api: Arc<api::Api>,
+    api_dziala: AtomicBool,
 }
 
 fn zamek<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -44,11 +47,49 @@ fn zamek<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 /// Interfejs podaje kanał, którym dostaje wiersze silnika. Uruchamia silnik, jeśli stoi.
 #[tauri::command]
-fn silnik_polacz(p: State<Program>, kanal: Channel<InvokeResponseBody>) -> Wynik<bool> {
+fn silnik_polacz(app: AppHandle, p: State<Program>, kanal: Channel<InvokeResponseBody>) -> Wynik<bool> {
     let dzialal = p.silnik.dziala();
     *zamek(&p.kanal) = Some(kanal);
     p.silnik.uruchom()?;
+    // dopiero teraz: wcześniej interfejs nie miałby jak pokazać zleconego zadania
+    if !p.api_dziala.swap(true, Ordering::Relaxed) {
+        p.api.clone().sluchaj(Arc::new(DlaApi(app)));
+    }
     Ok(dzialal)
+}
+
+struct DlaApi(AppHandle);
+impl api::Okno for DlaApi {
+    fn silnik(&self, wiersz: String) -> Result<(), String> {
+        self.0.state::<Program>().silnik.wyslij(wiersz)
+    }
+    fn interfejs(&self, v: serde_json::Value) {
+        let k = zamek(&self.0.state::<Program>().kanal).clone();
+        if let Some(k) = k {
+            let _ = k.send(InvokeResponseBody::Json(v.to_string()));
+        }
+    }
+    fn pokaz(&self, a: Akcja) {
+        zamek(&self.0.state::<Program>().akcje).push(a);
+        let _ = self.0.emit("akcja", ());
+        przywroc_okno(&self.0);
+    }
+}
+
+/// Ustawienia API i gotowe wpisy do podłączenia. Cudzych plików ustawień program nie zmienia.
+#[tauri::command]
+fn api_stan() -> serde_json::Value {
+    let exe = std::env::current_exe().map(|p| p.with_file_name("szw.exe").to_string_lossy().into_owned()).unwrap_or_default();
+    serde_json::json!({
+        "zgody": lacze::zasady::Zgody::wczytaj(),
+        "polecenie": format!("claude mcp add --scope user szyfrowizer -- \"{exe}\" mcp"),
+        "wpis": format!("{:#}", serde_json::json!({"mcpServers": {"szyfrowizer": {"command": exe, "args": ["mcp"]}}})),
+        "bez_mcp": format!("\"{exe}\" api"),
+    })
+}
+#[tauri::command]
+fn api_ustaw(zgody: lacze::zasady::Zgody) -> Wynik<()> {
+    zgody.zapisz()
 }
 
 #[tauri::command]
@@ -381,6 +422,8 @@ pub fn uruchom() {
     let folder_programu = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_default();
     let kanal: Kanal = Arc::default();
     let kanal2 = kanal.clone();
+    let api: Arc<api::Api> = Arc::default();
+    let api2 = api.clone();
     let silnik = Silnik::nowy(
         folder_programu.join("szw.exe"),
         Arc::new(move |z| {
@@ -394,6 +437,7 @@ pub fn uruchom() {
                     serde_json::json!({"typ": "silnik_koniec", "kod": kod, "szczegoly": szczegoly}).to_string()
                 }
             };
+            api2.z_silnika(&tekst);
             let k = zamek(&kanal2).clone();
             if let Some(k) = k {
                 let _ = k.send(InvokeResponseBody::Json(tekst));
@@ -401,11 +445,15 @@ pub fn uruchom() {
         }),
     );
 
-    let wynik = tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, argumenty, folder| {
+    let mut program = tauri::Builder::default();
+    // okno testowe ma własny potok i nie może oddać głosu oknu, którego używa człowiek
+    if std::env::var_os("SZW_POTOK").is_none() {
+        program = program.plugin(tauri_plugin_single_instance::init(|app, argumenty, folder| {
             zapisz_akcje(app, argumenty.get(1..).unwrap_or(&[]), Path::new(&folder));
             przywroc_okno(app);
-        }))
+        }));
+    }
+    let wynik = program
         .manage(Program {
             silnik,
             kanal,
@@ -416,6 +464,8 @@ pub fn uruchom() {
             cicho: AtomicBool::new(cicho),
             widzet: AtomicBool::new(false),
             czynne: AtomicBool::new(false),
+            api,
+            api_dziala: AtomicBool::new(false),
         })
         .setup(move |app| {
             let a = app.handle().clone();
@@ -482,7 +532,7 @@ pub fn uruchom() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            silnik_polacz, silnik_uruchom, silnik_wyslij, dyski, miejsca, folder, szukaj, przerwij_szukanie, informacje,
+            silnik_polacz, silnik_uruchom, silnik_wyslij, api_stan, api_ustaw, dyski, miejsca, folder, szukaj, przerwij_szukanie, informacje,
             wolna_nazwa, pokaz_w_folderze, otworz, wybierz, przeciagnij, pobierz_akcje, pokaz_okno, ile_zadan, zamknij, sciezka_programu, dziennik_wpis, dziennik_otworz,
             widzet_ustaw, widzet_stan, przywolaj_okno
         ])

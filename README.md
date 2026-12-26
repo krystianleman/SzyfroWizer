@@ -79,8 +79,8 @@ Zrzuty pokazują interfejs z przykładowymi danymi.
 
 Na stronie [wydań](../../releases/latest) są dwie wersje tego samego programu:
 
-- **Instalator** `SzyfroWizer_1.07_instalator.exe`. Instaluje program dla bieżącego użytkownika, bez uprawnień administratora. W trakcie wybierasz, które archiwa mają się otwierać w SzyfroWizerze (SZW, ZIP, 7z, RAR, TAR i pokrewne) i czy dodać polecenia do menu prawego przycisku. Odinstalowanie przywraca poprzednie programy.
-- **Wersja przenośna** `SzyfroWizer_1.07.zip`. Rozpakuj cały folder w miejsce, w którym możesz zapisywać, na przykład `D:\SzyfroWizer`, i uruchom `SzyfroWizer.exe`. Skojarzenia i menu włączysz w ustawieniach programu.
+- **Instalator** `SzyfroWizer_1.08_instalator.exe`. Instaluje program dla bieżącego użytkownika, bez uprawnień administratora. W trakcie wybierasz, które archiwa mają się otwierać w SzyfroWizerze (SZW, ZIP, 7z, RAR, TAR i pokrewne) i czy dodać polecenia do menu prawego przycisku. Odinstalowanie przywraca poprzednie programy. Aktualizacja zapisuje trwające zadania i wznawia je w nowej wersji.
+- **Wersja przenośna** `SzyfroWizer_1.08.zip`. Rozpakuj cały folder w miejsce, w którym możesz zapisywać, na przykład `D:\SzyfroWizer`, i uruchom `SzyfroWizer.exe`. Skojarzenia i menu włączysz w ustawieniach programu.
 
 Jeśli dane rozszerzenie ma już wybrany program, Windows poprosi o potwierdzenie zmiany przy otwieraniu pliku albo w Ustawieniach. Żaden program nie może tego zrobić za Ciebie.
 
@@ -99,7 +99,7 @@ nTX0iWYyMRj+GNrhadB+L5FgKtO6PBmP0bq6WKvO4SY=
 Najprostsza kontrola to porównanie sumy z trzecim wierszem tego pliku (PowerShell):
 
 ```powershell
-Get-FileHash SzyfroWizer_1.07_instalator.exe -Algorithm SHA256
+Get-FileHash SzyfroWizer_1.08_instalator.exe -Algorithm SHA256
 ```
 
 Pełne sprawdzenie podpisu (Python z biblioteką `cryptography`, oba pliki w jednym folderze; dla wersji przenośnej wpisz nazwy zip i `SzyfroWizer_podpis.txt`):
@@ -108,7 +108,7 @@ Pełne sprawdzenie podpisu (Python z biblioteką `cryptography`, oba pliki w jed
 import base64, hashlib
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
-plik, podpis_pliku = "SzyfroWizer_1.07_instalator.exe", "SzyfroWizer_instalator_podpis.txt"
+plik, podpis_pliku = "SzyfroWizer_1.08_instalator.exe", "SzyfroWizer_instalator_podpis.txt"
 klucz = "nTX0iWYyMRj+GNrhadB+L5FgKtO6PBmP0bq6WKvO4SY="
 wersja, _, suma, podpis = open(podpis_pliku, encoding="utf-8").read().split()
 sha = hashlib.sha256(open(plik, "rb").read()).hexdigest()
@@ -158,6 +158,16 @@ Hasła domyślne działają także tutaj: `szw hasla-dodaj "Archiwa z pracy" --h
 
 `--haslo -` pyta o hasło, zamiast zostawiać je w historii poleceń. Pełna lista: `szw --help`.
 
+## API dla AI
+
+Claude i inne programy AI mogą używać SzyfroWizera przez MCP, bez okna albo w otwartym oknie. Gotowe wpisy i zgody są w Ustawieniach programu, w „API dla AI”. Na przykład dla Claude Code:
+
+```text
+claude mcp add --scope user szyfrowizer -- "C:\...\SzyfroWizer\szw.exe" mcp
+```
+
+Bez MCP to samo robi `szw api`. Narzędzia, zgody i zasady bezpieczeństwa opisuje [API.md](API.md).
+
 ## Budowanie ze źródeł
 
 Potrzebny jest Rust z zestawem `x86_64-pc-windows-gnu` i MinGW-w64 (GCC).
@@ -168,7 +178,7 @@ cd okno\src-tauri
 cargo build --release
 ```
 
-Skopiuj `szw.exe` obok `SzyfroWizer.exe` i `WebView2Loader.dll`. Instalator składa Inno Setup 6: `ISCC /DWersja=1.07 /DProgram=FOLDER_PROGRAMU instalator\instalator.iss`. Testy silnika: `cargo test --release`. Porównania z 7-Zipem szukają go w `C:\Program Files\7-Zip`; inne miejsce poda zmienna `SZW_7ZIP`, a gdy programu nie ma, testy je pomijają.
+Skopiuj `szw.exe` obok `SzyfroWizer.exe` i `WebView2Loader.dll`. Instalator składa Inno Setup 6: `ISCC /DWersja=1.08 /DProgram=FOLDER_PROGRAMU instalator\instalator.iss`. Testy silnika: `cargo test --release`. Porównania z 7-Zipem szukają go w `C:\Program Files\7-Zip`; inne miejsce poda zmienna `SZW_7ZIP`, a gdy programu nie ma, testy je pomijają.
 
 | Folder | Co zawiera |
 |---|---|
@@ -181,6 +191,7 @@ Skopiuj `szw.exe` obok `SzyfroWizer.exe` i `WebView2Loader.dll`. Instalator skł
 | `dziennik` | dziennik błędów bez haseł |
 | `nazwy` | kolejność nazw na listach plików |
 | `skojarzenia` | wpisy w Eksploratorze |
+| `lacze` | połączenie konsoli z oknem i zgody dla AI |
 | `cli` | `szw.exe`: wiersz poleceń i silnik okna |
 | `okno` | okno programu (Tauri 2, HTML, CSS, JavaScript) |
 | `instalator` | skrypt instalatora (Inno Setup 6) |
@@ -195,4 +206,4 @@ Program powstał z pomocą Claude (Anthropic).
 
 ---
 
-**In English:** SzyfroWizer is a Windows archiver with a Polish interface: strong compression, authenticated encryption, repairable archives and scheduled backups. It creates SZW, ZIP, 7z and TAR archives and extracts RAR as well. The current version is 1.07.
+**In English:** SzyfroWizer is a Windows archiver with a Polish interface: strong compression, authenticated encryption, repairable archives and scheduled backups. It creates SZW, ZIP, 7z and TAR archives and extracts RAR as well. The current version is 1.08.

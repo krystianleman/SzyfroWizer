@@ -3,7 +3,9 @@ mod czas;
 mod hasla;
 mod kolejka;
 mod komputer;
+mod mcp;
 mod polecenia;
+mod przekaz;
 mod przerwa;
 mod serwer;
 mod system;
@@ -16,8 +18,8 @@ use serde_json::{json, Map, Value};
 use std::process::ExitCode;
 use std::sync::atomic::Ordering::Relaxed;
 
-pub const WERSJA: &str = "1.07";
-const POMOC: &str = "SzyfroWizer 1.07
+pub const WERSJA: &str = "1.08";
+const POMOC: &str = "SzyfroWizer 1.08
 
 szw spakuj ARCHIWUM PLIK...        --poziom 0-12 (6)  --naprawa 0-100 (3)  --format szw|zip|7z|tar|tar.gz|tar.xz|tar.zst
                                    --szyfr NAZWA  --haslo H  --plik-klucz P  --klucz P (.szwklucz lub .szwpub, można powtarzać)
@@ -52,6 +54,11 @@ szw harmonogram-dodaj NAZWA FOLDER_DOCELOWY PLIK...   --kiedy codziennie|co_tydz
                                    --dzien N (1-7 = pn-nd albo 1-31)  --zostaw N (0 = nadpisuj)  --plik NAZWA.szw  + opcje jak w „spakuj”
 szw harmonogram-lista              szw harmonogram-uruchom ID
 szw harmonogram-usun ID            szw harmonogram-wlacz ID     szw harmonogram-wylacz ID
+
+Dla Claude i innych LLM (te same narzędzia w konsoli i w oknie programu):
+szw mcp                            serwer Model Context Protocol (stdin/stdout)
+szw api                            opis narzędzi w JSON Schema
+szw api NARZĘDZIE -                jedno wywołanie, argumenty jako JSON na wejściu (albo @plik.json)
 
 Dostęp do zaszyfrowanych: --haslo H (albo --haslo - : z klawiatury/potoku), --plik-klucz P, --klucz P.szwklucz, --haslo-klucza H
 Szyfry: xchacha20 chacha20 aes-gcm aes-gcm-siv aes-ctr aegis ascon serpent twofish camellia aria (z -128/-192/-256),
@@ -248,7 +255,7 @@ fn zwykla_awaria(miejsce: &str) -> bool {
 
 fn main() -> ExitCode {
     let arg: Vec<String> = std::env::args().skip(1).collect();
-    dziennik::start(if arg.first().is_some_and(|a| a == "serwer") { "silnik" } else { "szw" }, WERSJA, zwykla_awaria);
+    dziennik::start(if arg.first().is_some_and(|a| a == "serwer") { "silnik" } else if arg.first().is_some_and(|a| a == "mcp" || a == "api") { "api" } else { "szw" }, WERSJA, zwykla_awaria);
     match arg.first().map(String::as_str) {
         None | Some("--help" | "-h" | "pomoc") => {
             println!("{POMOC}");
@@ -258,6 +265,14 @@ fn main() -> ExitCode {
             serwer::uruchom();
             return ExitCode::SUCCESS;
         }
+        Some("mcp") => {
+            przekaz::oznacz_mcp();
+            mcp::uruchom();
+            return ExitCode::SUCCESS;
+        }
+        // woła instalator; w pomocy go nie ma
+        Some("przekaz") => return ExitCode::from(przekaz::polecenie(&arg[1..])),
+        Some("api") => return if mcp::jedno(&arg[1..]) { ExitCode::SUCCESS } else { ExitCode::FAILURE },
         _ => {}
     }
     let (p, js) = match zbuduj(&arg) {

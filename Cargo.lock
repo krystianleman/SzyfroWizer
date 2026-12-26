@@ -796,6 +796,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "lacze"
+version = "0.1.0"
+dependencies = [
+ "dziennik",
+ "serde",
+ "serde_json",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "lepton_jpeg"
 version = "0.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1429,6 +1439,7 @@ dependencies = [
  "blake3",
  "dziennik",
  "harmonogram",
+ "lacze",
  "nazwy",
  "obce",
  "rdzen",

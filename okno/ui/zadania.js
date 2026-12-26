@@ -34,9 +34,26 @@ export function zlec({ rodzaj, nazwa, cmd, uklad }) {
   ile();
   return z;
 }
+/** Zadanie zlecone oknu przez API (Claude albo inny program): karta jak każda inna, polecenie wysłało już okno. */
+function zlecone({ id, karta: k }) {
+  const z = { id, nr: id, api: k.api, rodzaj: k.rodzaj, nazwa: k.nazwa, cmd: k.cmd, uklad: k.uklad || undefined, stan: "czeka", el: null, cz: {} };
+  zadania.set(id, z);
+  rysujKarte(z);
+  $("trwajace").append(z.el);
+  ile();
+}
+/** Pauza i wznowienie z zewnątrz: karta ma pokazywać to samo co po kliknięciu. */
+function sterowane({ id, cmd }) {
+  const z = zadania.get(id);
+  if (!z || !czynna(z) || z.stan === "stoi") return;
+  z.stan = cmd === "pauza" ? "pauza" : z.procent === undefined ? "czeka" : "trwa";
+  z.cz.p1.textContent = opisCzasu(z);
+  stanKarty(z);
+  if (z.stan === "trwa") z.cz.etap.textContent = NAZWY[z.rodzaj];
+}
 function wyslij(z, cmd) {
   // opis karty wraca od silnika, gdy zadanie przetrwa ponowne uruchomienie programu
-  const karta = { nr: z.id, rodzaj: z.rodzaj, nazwa: z.nazwa, uklad: z.uklad, cmd: z.cmd };
+  const karta = { nr: z.id, api: z.api, rodzaj: z.rodzaj, nazwa: z.nazwa, uklad: z.uklad, cmd: z.cmd };
   Silnik.wyslij({ ...cmd, id: z.id, karta }).catch((e) => zakoncz(z, { ok: false, blad: String(e) }));
 }
 
@@ -112,7 +129,7 @@ function przejete(m) {
     else {
       const { cmd, archiwum, cel, wejscie, format } = t;
       const plik = archiwum || cel || wejscie?.[0] || "";
-      z = { id: t.id, nr: k.nr || t.id, rodzaj: NAZWY[k.rodzaj] ? k.rodzaj : NAZWY[cmd] ? cmd : "spakuj", nazwa: String(k.nazwa || nazwaPliku(plik)), cmd: k.cmd || { cmd, archiwum, cel, wejscie, format }, uklad: k.uklad, stan: "czeka", el: null, cz: {} };
+      z = { id: t.id, nr: k.nr || t.id, api: k.api, rodzaj: NAZWY[k.rodzaj] ? k.rodzaj : NAZWY[cmd] ? cmd : "spakuj", nazwa: String(k.nazwa || nazwaPliku(plik)), cmd: k.cmd || { cmd, archiwum, cel, wejscie, format }, uklad: k.uklad, stan: "czeka", el: null, cz: {} };
       zadania.set(z.id, z);
       rysujKarte(z);
       $("trwajace").append(z.el);
@@ -474,6 +491,8 @@ export async function start(opcje) {
   $("mierniki").replaceChildren(...Object.values(mier).map((m) => m.el));
   $("wyczysc").onclick = () => [...$("zakonczone").children].forEach((k) => usun(k._z));
   Silnik.on("postep", postep);
+  Silnik.on("zlecone", zlecone);
+  Silnik.on("sterowane", sterowane);
   Silnik.on("czeka", czeka);
   Silnik.on("kolejka", kolejkaGrupy);
   Silnik.on("przejete", przejete);

@@ -106,6 +106,29 @@ pub fn inne_pracuja(moj: Option<&Magazyn>) -> bool {
     })
 }
 
+/// Pliki list z tego konta; `zywe`: tylko tych silników, które jeszcze działają, inaczej tylko porzucone.
+fn listy(zywe: bool) -> Vec<PathBuf> {
+    let Ok(f) = plik_danych("") else { return vec![] };
+    let mut l: Vec<PathBuf> = std::fs::read_dir(f).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| {
+        let nasza = p.extension().is_some_and(|e| e == "dat") && p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("zadania_"));
+        nasza && File::options().write(true).open(p.with_extension("lock")).is_ok_and(|z| z.try_lock().is_err()) == zywe
+    }).collect();
+    l.sort();
+    l
+}
+fn odczytaj(p: &Path) -> Option<Zapisane> {
+    let b = harmonogram::dpapi(&std::fs::read(p).ok()?, false).map(zeroize::Zeroizing::new)?;
+    serde_json::from_slice(&b).ok()
+}
+/// Zapisane zadania, bez przejmowania ich.
+pub fn na_dysku(zywe: bool) -> Vec<Trwale> {
+    listy(zywe).iter().filter_map(|p| odczytaj(p)).flat_map(|z| z.zadania).collect()
+}
+/// Lista po zamkniętym silniku, której nie da się odczytać.
+pub fn nieczytelne() -> Option<PathBuf> {
+    listy(false).into_iter().find(|p| odczytaj(p).is_none())
+}
+
 pub struct Magazyn {
     plik: PathBuf,
     zamek: Option<File>,

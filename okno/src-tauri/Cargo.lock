@@ -1731,6 +1731,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "lacze"
+version = "0.1.0"
+dependencies = [
+ "dziennik",
+ "serde",
+ "serde_json",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "libappindicator"
 version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3021,6 +3031,7 @@ version = "0.1.0"
 dependencies = [
  "drag",
  "dziennik",
+ "lacze",
  "nazwy",
  "rfd",
  "serde",

@@ -29,7 +29,7 @@ pub enum Przerwa {
 pub fn unix() -> i64 {
     std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_secs() as i64)
 }
-fn w(s: &str) -> Vec<u16> {
+pub fn w(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
 
@@ -59,7 +59,7 @@ pub struct Plan {
     wylaczono: Option<Instant>,
 }
 impl Plan {
-    fn json(&self) -> Value {
+    pub fn json(&self) -> Value {
         json!({"co": if self.wylacz { "wylacz" } else { "przerwa" }, "o": self.o, "wznow_o": self.wznow_o,
             "zostalo": self.koniec_odliczania.map(|k| k.saturating_duration_since(Instant::now()).as_secs_f64().ceil()), "wylaczam": self.wylaczono.is_some()})
     }

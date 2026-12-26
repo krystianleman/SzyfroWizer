@@ -81,6 +81,23 @@ def nazwy_jako_tekst(s):
 
 
 @test
+def api_dla_ai(s):
+    """Ekran „API dla AI”: zgody zapisują się od razu, a wyłączanie komputera jest na początku zabronione."""
+    s.p.evaluate("import('./program.js').then((m) => { m.oknoProgramu(); })")
+    s.p.get_by_role("button", name="Podłącz i ustaw zgody").click()
+    s.p.locator("pre.do-kopiowania").first.wait_for()
+    s.p.wait_for_timeout(500)  # koniec przejścia między okienkami
+    s.zrzut("60_api")
+    assert "szw.exe" in s.p.locator("pre.do-kopiowania").first.inner_text()
+    p = s.p.get_by_label("Wyłączanie komputera")
+    assert not p.is_checked()
+    p.check()
+    s.p.get_by_label("Nadpisywanie istniejących plików").uncheck()
+    s.czekaj("Atrapa.zgody.wylaczanie && !Atrapa.zgody.nadpisywanie")
+    assert s.p.evaluate("[...document.querySelectorAll('pre.do-kopiowania')].every((x) => x.getBoundingClientRect().right <= innerWidth)"), "wpis wystaje poza okno"
+
+
+@test
 def sortowanie_i_klawiatura(s):
     s.folder("Dane (D:)", "Projekty")
     nazwy = lambda: s.p.evaluate("[...document.querySelectorAll('.wiersz:not([hidden])')].sort((a,b)=>a.ariaRowIndex-b.ariaRowIndex).map(x=>x.querySelector('.nazwa span').textContent)")
@@ -284,6 +301,7 @@ def pakowanie_prognoza_i_tryb_odwrotny(s):
     s.zrzut("10_cel")
     d.get_by_role("button", name="Spakuj", exact=True).click()
     s.pytanie()
+    s.czekaj("Atrapa.polecenia.some((x) => x.cmd === 'spakuj')")
     c = s.polecenia("spakuj")[-1]
     assert c["cel"] == "D:\\Projekty\\nagranie.szw" and c["poziom"] == 7 and c["szyfr"] == "" and c["naprawa"] == 3 and c["test_po"] is True, c
     pola = "wejscie cel format poziom duplikaty wnetrze filtry turbo naprawa szyfr kdf sila haslo plik_klucz klucze haslo_klucza bez_hasla ukryj_nazwy slownik_mb watki ram_mb test_po czesci_mb id cmd karta".split()

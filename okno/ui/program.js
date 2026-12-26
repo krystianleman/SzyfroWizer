@@ -2,6 +2,7 @@
 import { el, przycisk, dymek } from "./pomoc.js";
 import { Silnik, wywolaj } from "./most.js";
 import { okienko } from "./okienka.js";
+import { oknoApi } from "./api.js";
 import { przywroc } from "./uklad.js";
 import * as Widzet from "./widzet.js";
 
@@ -40,6 +41,8 @@ export async function oknoProgramu() {
         el("p", { class: "pomoc" }, "Widżet staje na wolnym miejscu paska zadań Windows. Możesz go przeciągnąć w lewo lub w prawo. Kliknięcie otwiera okno programu.")),
       el("div", {}, el("p", { class: "etykieta" }, "Układ okna"), el("p", { class: "pomoc" }, "Sekcje Foldery, Obciążenie i Zadania przeciągniesz za ich nagłówki na lewo, na prawo albo na dół. Granice między nimi też można przesuwać."),
         el("div", { class: "karta-dol" }, przycisk("Przywróć układ", () => { przywroc(); dymek("Układ okna przywrócony"); }))),
+      el("div", {}, el("p", { class: "etykieta" }, "API dla AI"), el("p", { class: "pomoc" }, "Claude i inne programy AI mogą pakować, rozpakowywać i sprawdzać archiwa przez SzyfroWizera, bez okna albo w tym oknie."),
+        el("div", { class: "karta-dol" }, przycisk("Podłącz i ustaw zgody", oknoApi))),
       el("div", {}, el("p", { class: "etykieta" }, "Dziennik błędów"), el("p", { class: "pomoc" }, "Program zapisuje w nim każdy błąd, awarię i pominięty plik. Są tam nazwy plików, nie ma haseł ani kluczy."),
         el("div", { class: "karta-dol" }, przycisk("Otwórz dziennik", () => wywolaj("dziennik_otworz").catch((e) => dymek(String(e)))))),
       el("p", { class: "pomoc" }, "SzyfroWizer " + (Silnik.wersja || "")));

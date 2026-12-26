@@ -21,6 +21,7 @@ tauri-plugin-single-instance = "2"
 rfd = { version = "0.15", default-features = false }
 drag = "2"
 dziennik = { path = "../../dziennik" }
+lacze = { path = "../../lacze" }
 nazwy = { path = "../../nazwy" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

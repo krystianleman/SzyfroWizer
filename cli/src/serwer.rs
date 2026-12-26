@@ -6,7 +6,7 @@ use crate::przerwa::{self, Plan, Przerwa};
 use crate::trwale::{self, od_miejsca, zapisywalne, Magazyn, Powod, Stoi, Trwale, Zapisane};
 use rdzen::{Praca, ANULOWANO};
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufRead, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering::*};
@@ -23,12 +23,16 @@ const DLUGIE: Duration = Duration::from_secs(60);
 const STABILNE: Duration = Duration::from_secs(300);
 /// Po tylu zanikach dysku z rzędu o wznowieniu decyduje użytkownik.
 const PROBY_DYSKU: u32 = 5;
+/// Tyle ostatnich wyników pamięta dla `zadania`: LLM mógł w tym czasie robić co innego.
+const HISTORIA: usize = 50;
 
 struct Zadanie {
     t: Trwale,
     praca: Praca,
     pomiar: Pomiar,
     od: Instant,
+    /// ostatni ogłoszony postęp
+    ostatni: Value,
 }
 impl Zadanie {
     fn nowe(t: Trwale, reg: &Arc<regulator::Regulator>) -> Zadanie {
@@ -36,7 +40,7 @@ impl Zadanie {
         if t.pauza {
             praca.st.pauzuj();
         }
-        Zadanie { t, praca, pomiar: Default::default(), od: Instant::now() }
+        Zadanie { t, praca, pomiar: Default::default(), od: Instant::now(), ostatni: Value::Null }
     }
     /// Przerwane zadanie zaczyna się w nowym otoczeniu: stare jest już anulowane.
     fn od_nowa(self, reg: &Arc<regulator::Regulator>) -> Zadanie {
@@ -81,10 +85,25 @@ struct Kolejka {
     domykane: usize,
     /// ile ciężkich zadań dobiegło końca (anulowane się nie liczą): plan „po zadaniach” czeka, aż wzrośnie
     skonczone: u64,
+    historia: VecDeque<Value>,
+    /// już policzone, wynik zaraz trafi do historii
+    koncza: Vec<Value>,
     /// rośnie przy każdej zmianie, którą trzeba zapisać
     wersja: u64,
 }
 impl Kolejka {
+    fn zapamietaj(&mut self, p: &Polecenie, w: &Value) {
+        self.koncza.retain(|z| z["id"] != *p.id);
+        let mut z = opis_zadania(p);
+        z["stan"] = if w["ok"] == true { "gotowe" } else if w["anulowane"] == true { "anulowane" } else { "blad" }.into();
+        for k in ["wynik", "blad", "haslo"] {
+            if w[k] != Value::Null && w[k] != false {
+                z[k] = w[k].clone();
+            }
+        }
+        self.historia.push_front(z);
+        self.historia.truncate(HISTORIA);
+    }
     fn licza(&self) -> bool {
         self.domykane > 0 || self.trwaja.values().any(|z| ciezkie(&z.t.p.cmd))
     }
@@ -146,7 +165,7 @@ pub fn dopisz_reszte() {
 
 const BRAK_DYSKU: &str = "dysk z plikami tego zadania jest niedostępny (os error 1167)";
 
-fn ciezkie(c: &str) -> bool {
+pub fn ciezkie(c: &str) -> bool {
     matches!(c, "spakuj" | "zaszyfruj" | "rozpakuj" | "odszyfruj" | "sprawdz" | "napraw" | "zamek_dodaj" | "zamek_usun" | "zmien_haslo" | "harmonogram_uruchom")
 }
 
@@ -275,10 +294,15 @@ impl Serwer {
                 return dziennik::wpis("BŁĄD", &format!("{}\nzadanie przerwane, można je wznowić", opis_bledu(&p, &praca, e)));
             }
         }
+        let mut konczy = opis_zadania(&z.t.p);
+        (konczy["stan"], konczy["etap"]) = ("trwa".into(), "Kończę".into());
+        k.koncza.push(konczy);
         drop(k);
         if w.is_ok() { self.posprzataj(&z.t, true) } else { self.porzuc_zadanie(&z.t) }
         let w = if w.is_err() && z.praca.st.zawieszone() { Err("to zadanie nie umie się wznowić, więc zostało przerwane razem z całą pracą; uruchom je jeszcze raz".into()) } else { w };
-        wypisz(wynik_json(id, w.clone()));
+        let v = wynik_json(id, w.clone());
+        zamek(&self.k).zapamietaj(&z.t.p, &v);
+        wypisz(v);
         zapisz_wynik(&z.t.p, &z.praca, &w);
         // pytanie o hasło to jeszcze nie koniec pracy
         if !z.praca.st.anulowane() && !w.as_ref().is_err_and(|e| e.starts_with("HASLO:")) {
@@ -363,8 +387,14 @@ impl Serwer {
             std::thread::spawn(move || {
                 let w = s.wykonaj(&p, &praca);
                 zapisz_wynik(&p, &praca, &w);
-                zamek(&s.k).trwaja.remove(&format!("?{}", p.id));
-                wypisz(wynik_json(&p.id, w));
+                let v = wynik_json(&p.id, w);
+                let mut k = zamek(&s.k);
+                k.trwaja.remove(&format!("?{}", p.id));
+                if p.cmd == "prognoza" {
+                    k.zapamietaj(&p, &v);
+                }
+                drop(k);
+                wypisz(v);
                 s.planuj();
                 s.zmiana.notify_all();
             });
@@ -436,7 +466,9 @@ impl Serwer {
         };
         drop(k);
         self.porzuc_zadanie(&z.t);
-        wypisz(wynik_json(&p.id, Err(ANULOWANO.into())));
+        let v = wynik_json(&p.id, Err(ANULOWANO.into()));
+        zamek(&self.k).zapamietaj(&z.t.p, &v);
+        wypisz(v);
         self.zmiana.notify_all();
     }
 
@@ -592,6 +624,48 @@ impl Serwer {
         }
     }
 
+    /// Odpowiedź na `zadania`: wszystko, co trwa, czeka albo stoi, ostatnie wyniki, przerwa i plan. Bez haseł.
+    fn spis(&self) -> Value {
+        let plan = zamek(&self.plan).as_ref().map(Plan::json);
+        let k = zamek(&self.k);
+        let mut z: Vec<(Instant, Value)> = vec![];
+        for x in k.trwaja.values().filter(|x| ciezkie(&x.t.p.cmd) || x.t.p.cmd == "prognoza") {
+            let mut v = opis_zadania(&x.t.p);
+            let po = &x.praca.postep;
+            let (zr, wsz) = (po.zrobione.load(Relaxed), po.wszystko.load(Relaxed));
+            v["stan"] = if x.t.pauza { "pauza" } else { "trwa" }.into();
+            v["etap"] = po.opis().0.into();
+            if wsz > 0 {
+                (v["zrobione"], v["wszystko"], v["procent"]) = (zr.into(), wsz.into(), (zr.min(wsz) * 100 / wsz).into());
+            }
+            for (skad, dokad) in [("szybkosc", "bajtow_na_s"), ("trwa", "trwa_s"), ("zostalo", "zostalo_s"), ("powod", "powod")] {
+                if let Some(l) = x.ostatni[skad].as_f64() {
+                    v[dokad] = (l.round() as i64).into();
+                } else if let Some(t) = x.ostatni[skad].as_str() {
+                    v[dokad] = t.into();
+                }
+            }
+            z.push((x.od, v));
+        }
+        for x in &k.czekaja {
+            let mut v = opis_zadania(&x.t.p);
+            v["stan"] = if x.t.pauza { "pauza" } else { "czeka" }.into();
+            z.push((x.od, v));
+        }
+        for x in &k.stoja {
+            let mut v = opis_zadania(&x.t.p);
+            v["stan"] = "przerwane".into();
+            if let Some(s) = &x.t.stoi {
+                (v["powod"], v["blad"], v["od_miejsca"]) = (json!(s.powod), s.blad.trim_start_matches("HASLO:").trim().into(), od_miejsca(&x.t.p).into());
+            }
+            z.push((x.od, v));
+        }
+        z.sort_by_key(|x| x.0);
+        let mut zadania: Vec<Value> = z.into_iter().map(|x| x.1).collect();
+        zadania.extend(k.koncza.iter().cloned());
+        json!({"zadania": zadania, "skonczone": k.historia, "plan": plan, "przerwa": k.przerwa.map(|p| json!({"powod": p, "wznow_o": k.wznow_o}))})
+    }
+
     /// Wstrzymuje całą pracę z zachowaniem postępu. Nie czeka, aż zadania staną: od tego jest `czekaj_na_zapis`.
     pub fn przerwij(&self, powod: Przerwa, wznow_o: i64) {
         let mut k = zamek(&self.k);
@@ -689,7 +763,8 @@ impl Serwer {
         let mut wiersze = vec![];
         let mut k = zamek(&self.k);
         for z in k.trwaja.values_mut().filter(|z| ciezkie(&z.t.p.cmd)) {
-            wiersze.push(postep(z, &stan));
+            z.ostatni = postep(z, &stan);
+            wiersze.push(z.ostatni.clone());
         }
         for z in k.trwaja.values().filter(|z| z.t.p.cmd == "prognoza") {
             let po = &z.praca.postep;
@@ -712,7 +787,22 @@ impl Serwer {
     }
 }
 
-fn nazwa_zadania(p: &Polecenie) -> String {
+/// Co LLM widzi o zadaniu. `nr`: numer sprzed ponownego uruchomienia programu albo podania hasła w oknie.
+fn opis_zadania(p: &Polecenie) -> Value {
+    let k = p.karta.as_ref().unwrap_or(&Value::Null);
+    let nr = if k["api"].is_string() { &k["api"] } else { &k["nr"] };
+    let mut v = json!({"id": p.id, "cmd": p.cmd});
+    if nr.as_str().is_some_and(|n| n != p.id) {
+        v["nr"] = nr.clone();
+    }
+    for (k, s) in [("archiwum", &p.archiwum), ("cel", &p.cel)] {
+        if !s.is_empty() {
+            v[k] = s.as_str().into();
+        }
+    }
+    v
+}
+pub fn nazwa_zadania(p: &Polecenie) -> String {
     let skad = if p.archiwum.is_empty() { p.wejscie.first().map_or("", |s| s.as_str()) } else { &p.archiwum };
     let ile = if p.wejscie.len() > 1 { format!(" i {} innych", p.wejscie.len() - 1) } else { String::new() };
     format!("{} „{skad}”{ile}{}", p.cmd, if p.cel.is_empty() { String::new() } else { format!(" → „{}”", p.cel) })
@@ -858,6 +948,8 @@ pub fn uruchom() {
         match serde_json::from_slice::<Polecenie>(&w) {
             Ok(p) if matches!(p.cmd.as_str(), "pauza" | "wznow" | "anuluj" | "kolejnosc") => s.steruj(&p),
             Ok(p) if p.cmd == "przejmij" => s.przejmij(),
+            // od razu w tym wątku: odpowiedź ma opisywać stan po poprzednich poleceniach
+            Ok(p) if p.cmd == "zadania" => wypisz(wynik_json(&p.id, Ok(s.spis()))),
             Ok(p) if p.cmd == "przerwij_wszystko" => {
                 s.przerwij(Przerwa::Reczna, 0);
                 let s = s.clone();
