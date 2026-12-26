@@ -80,6 +80,8 @@ extern "system" {
 }
 
 const IDLE_PRIORITY_CLASS: u32 = 0x40;
+const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x4000;
+const THREAD_PRIORITY_HIGHEST: i32 = 2;
 const THREAD_PRIORITY_TIME_CRITICAL: i32 = 15;
 const PROCESS_POWER_THROTTLING: i32 = 4;
 const EXECUTION_SPEED: u32 = 1;
@@ -92,6 +94,8 @@ pub(crate) trait Zrodlo: Send + Sync {
     fn pamiec(&self) -> StanRam;
     /// Tryb oszczędny procesora (EcoQoS).
     fn oszczednie(&self, _wlacz: bool) {}
+    /// Trwa praca, na którą czeka człowiek.
+    fn pilnie(&self, _wlacz: bool) {}
     /// Ustawienia wątku pomiarowego.
     fn watek_pomiaru(&self) {}
 }
@@ -113,10 +117,18 @@ struct Poprzedni {
 
 pub(crate) struct System(Mutex<Poprzedni>);
 
+/// Tylko dla testów programu: na zajętym komputerze ustępowanie innym zamieniałoby je w czekanie.
+fn bez_ustepowania() -> bool {
+    static B: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *B.get_or_init(|| std::env::var_os("SZW_BEZ_USTEPOWANIA").is_some())
+}
+
 impl System {
     pub fn nowy() -> System {
-        // SAFETY: pseudouchwyt bieżącego procesu, brak wskaźników.
-        unsafe { SetPriorityClass(GetCurrentProcess(), IDLE_PRIORITY_CLASS) };
+        if !bez_ustepowania() {
+            // SAFETY: pseudouchwyt bieżącego procesu, brak wskaźników.
+            unsafe { SetPriorityClass(GetCurrentProcess(), IDLE_PRIORITY_CLASS) };
+        }
         System(Mutex::new(Poprzedni {
             liczniki: liczniki().unwrap_or_default(),
             inne: 0.0,
@@ -180,6 +192,9 @@ impl Zrodlo for System {
             p.ekran = ekran();
         }
         p.nr = p.nr.wrapping_add(1);
+        if bez_ustepowania() {
+            return Pomiar { cpu_my: p.my, ram: self.pamiec(), ..Default::default() };
+        }
         Pomiar { cpu_inne: p.inne, cpu_my: p.my, ram: self.pamiec(), bateria: bateria(), ekran: p.ekran }
     }
 
@@ -202,6 +217,15 @@ impl Zrodlo for System {
         }
     }
 
+    /// Klasa BELOW_NORMAL z wątkiem HIGHEST daje wątkom pilnym priorytet zwykłego programu (8), a pakowanie w tle (6) dalej ustępuje.
+    fn pilnie(&self, wlacz: bool) {
+        if bez_ustepowania() {
+            return;
+        }
+        // SAFETY: pseudouchwyt bieżącego procesu, brak wskaźników.
+        unsafe { SetPriorityClass(GetCurrentProcess(), if wlacz { BELOW_NORMAL_PRIORITY_CLASS } else { IDLE_PRIORITY_CLASS }) };
+    }
+
     fn watek_pomiaru(&self) {
         // Proces jest IDLE; bez tego pomiar spóźniałby się właśnie wtedy, gdy komputer jest zajęty.
         wazny_watek();
@@ -212,6 +236,11 @@ impl Zrodlo for System {
 pub(crate) fn wazny_watek() {
     // SAFETY: pseudouchwyt bieżącego wątku.
     unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
+}
+
+pub(crate) fn priorytet_watku(pilny: bool) {
+    // SAFETY: pseudouchwyt bieżącego wątku.
+    unsafe { SetThreadPriority(GetCurrentThread(), if pilny { THREAD_PRIORITY_HIGHEST } else { 0 }) };
 }
 
 // ---------- liczniki wydajności Windows ----------

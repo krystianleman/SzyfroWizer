@@ -80,7 +80,7 @@ function startSilnika() {
   if (zyje) return;
   zyje = true;
   (zad = []), (przerwa = false), (plan = null);
-  setTimeout(() => wyslij({ typ: "gotowy", wersja: "1.06 (atrapa)" }), 10);
+  setTimeout(() => wyslij({ typ: "gotowy", wersja: "1.07 (atrapa)" }), 10);
   clearInterval(zegar);
   zegar = setInterval(krok, 250);
 }
@@ -132,7 +132,12 @@ function odbierz(m) {
     case "harmonogram_usun": plany.splice(plany.findIndex((x) => x.id === m.hid), 1); return koniec(m.id, {});
     case "harmonogram_wlacz": Object.assign(plany.find((x) => x.id === m.hid), { wlaczone: m.wlacz }); return koniec(m.id, {});
     case "skojarz": case "odkojarz": case "menu": return koniec(m.id, {});
-    case "prognoza": return setTimeout(() => koniec(m.id, prognoza(m)), 350);
+    case "prognoza": {
+      if (!Atrapa.wolnaPrognoza) return setTimeout(() => koniec(m.id, prognoza(m)), 350);
+      const etapy = [["Szukam plików", 1200, 0], ["Czytam próbki", 24, 48], ["Sprawdzam poziomy", 10, 100], ["Sprawdzam poziomy", 60, 100]];
+      etapy.forEach(([etap, zrobione, wszystko], i) => setTimeout(() => wyslij({ typ: "prognoza", id: m.id, etap, zrobione, wszystko }), Atrapa.wolnaPrognoza * i));
+      return setTimeout(() => koniec(m.id, prognoza(m)), Atrapa.wolnaPrognoza * etapy.length);
+    }
     case "rozpakuj": case "sprawdz": if (zamkniete(m)) return zleHaslo(m); // dalej jak zwykłe zadanie
     case "spakuj": case "zaszyfruj": case "napraw": case "harmonogram_uruchom":
       if (m.bez_hasla === "komputer") nowyTu();
@@ -189,7 +194,7 @@ function zakoncz(z) {
   const dodaj = (sciezka, w) => { const [f, n] = rozbij(sciezka); const l = lista(f); if (l && !l.some((x) => x.n === n)) l.push(w(n)); };
   if (z.cmd === "spakuj" || z.cmd === "zaszyfruj") {
     dodaj(z.cel, (n) => P(n, z.wszystko * .43));
-    koniec(z.id, { plik: z.cel, przed: z.wszystko, po: z.wszystko * (z.cmd === "spakuj" ? .43 : 1.03), sekundy: s, plikow: 37, duplikaty: 0, naprawa: z.naprawa, test: "PASS", ...(z.po_sukcesie === "kosz" && usunZrodla(z.wejscie)) });
+    koniec(z.id, { plik: z.cel, przed: z.wszystko, po: z.wszystko * (z.cmd === "spakuj" ? .43 : 1.03), sekundy: s, plikow: 37, duplikaty: 0, naprawa: z.naprawa, test: "PASS", ...(z.po_sukcesie === "kosz" && usunZrodla(z.wejscie)), ...(Atrapa.uwagaPakowania && { uwaga: Atrapa.uwagaPakowania }) });
   } else if (z.cmd === "rozpakuj") {
     const wada = /uszkodzone/.test(z.archiwum);
     if (wada) return blad(z.id, "Archiwum jest uszkodzone: nie zgadza się suma kontrolna pliku dokumenty/umowa.pdf. Użyj „Sprawdź i napraw”.");
@@ -207,11 +212,12 @@ function zakoncz(z) {
 }
 
 export const Atrapa = (window.Atrapa = {
-  wewnetrzne: [], uwagaWnetrza: null, pytaniaODyski: 0, mierniki: {}, // pola nadpisujące wysyłane pomiary
+  wewnetrzne: [], uwagaWnetrza: null, uwagaPakowania: null, pytaniaODyski: 0, mierniki: {}, // pola nadpisujące wysyłane pomiary
   dyski: [{ sciezka: "C:\\", nazwa: "System", rodzaj: "staly", wolne: 81 * GB, calosc: 476 * GB }, { sciezka: "D:\\", nazwa: "Dane", rodzaj: "staly", wolne: 640 * GB, calosc: 1863 * GB }, { sciezka: "E:\\", nazwa: "", rodzaj: "wymienny", wolne: 20 * GB, calosc: 58 * GB }],
   widzet: { ustawienia: null, stany: [], przywolane: 0 },
   zapisane: [], dziennik: [], // zadania po poprzednim silniku, wpisy dziennika błędów
   stoi: (id, powod, blad) => { zad.find((z) => z.id === id).stoi = true; wyslij({ typ: "przerwane", id, powod, blad, od_miejsca: true }); }, plan: (p) => wyslij({ typ: "plan", plan: (plan = p) }),
+  przerwa: (wznow_o) => { przerwa = true; wyslij({ typ: "przerwa", trwa: true, powod: "plan", wznow_o }); },
   plany, polecenia: [], otwarte: [], wybory: [], przeciagniete: [], akcje: [], ile: 0, predkosc: 90, naraz: 3, bieg: undefined, plik: "", uszkodzone: "do_naprawy",
   upusc: (paths) => { upuszczenie({ type: "enter", paths, position: { x: 1, y: 1 } }); setTimeout(() => upuszczenie({ type: "drop", paths, position: { x: 1, y: 1 } }), 30); },
   nad: (paths) => upuszczenie({ type: "enter", paths }), poza: () => upuszczenie({ type: "leave" }),

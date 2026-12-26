@@ -118,7 +118,7 @@ static ZALEGA: AtomicUsize = AtomicUsize::new(0);
 /// Pisze osobny wątek: okno, które przestało czytać, nie może zatrzymać zadań ani zapisu postępu.
 pub fn wypisz(v: Value) {
     // liczby i tak zaraz będą nowe, a zawieszone okno nie może zapełnić pamięci
-    if ZALEGA.load(Relaxed) > 500 && matches!(v["typ"].as_str(), Some("stan" | "mierniki" | "postep" | "czeka")) {
+    if ZALEGA.load(Relaxed) > 500 && matches!(v["typ"].as_str(), Some("stan" | "mierniki" | "postep" | "czeka" | "prognoza")) {
         return;
     }
     let n = NADAJNIK.get_or_init(|| {
@@ -201,7 +201,10 @@ impl Serwer {
         if t.dyski.is_empty() {
             let (mut p, mut obok) = (t.p.clone(), None);
             if !p.wznowione {
-                p.cel_byl = (!p.tmp.is_empty()).then(|| rdzen::pakuj::stan_celu(Path::new(&p.cel)));
+                // zwykle zapisany już przy przyjęciu zadania; bez niego jest tylko lista po starszej wersji
+                if p.cel_byl.is_none() && !p.tmp.is_empty() {
+                    p.cel_byl = Some(rdzen::pakuj::stan_celu(Path::new(&p.cel)));
+                }
                 match tmp_na_dysku(&p) {
                     Ok(Some(f)) => p.tmp = f.to_string_lossy().into_owned(),
                     Ok(None) => {}
@@ -221,8 +224,8 @@ impl Serwer {
             // zanim powstanie plik na innym dysku, lista zadań musi wiedzieć, gdzie go szukać
             self.utrwal();
             return self.wykonaj(&p, praca).map(|mut w| {
-                if obok.is_some() && w["uwaga"].is_null() {
-                    w["uwaga"] = json!(obok);
+                if let Some(o) = obok {
+                    w["uwaga"] = json!(w["uwaga"].as_str().map_or(o.clone(), |u| format!("{u}; {o}")));
                 }
                 w
             });
@@ -273,7 +276,7 @@ impl Serwer {
             }
         }
         drop(k);
-        self.posprzataj(&z.t, w.is_ok());
+        if w.is_ok() { self.posprzataj(&z.t, true) } else { self.porzuc_zadanie(&z.t) }
         let w = if w.is_err() && z.praca.st.zawieszone() { Err("to zadanie nie umie się wznowić, więc zostało przerwane razem z całą pracą; uruchom je jeszcze raz".into()) } else { w };
         wypisz(wynik_json(id, w.clone()));
         zapisz_wynik(&z.t.p, &z.praca, &w);
@@ -291,8 +294,34 @@ impl Serwer {
         if !t.p.tmp.is_empty() {
             let tmp = Path::new(&t.p.tmp);
             if udane { obce::skasuj(&rdzen::wznow::sciezka(tmp)) } else { rdzen::pakuj::porzuc(tmp, Path::new(&t.p.cel), harmonogram::dpapi) }
+            if let (false, Some(w)) = (udane, t.p.wznowienie()) {
+                [tmp, Path::new(&t.p.cel)].iter().filter_map(|p| p.parent()).for_each(|f| w.sprzatnij(f));
+            }
         } else if let (false, Some(w)) = (udane, t.p.wznowienie()) {
             w.sprzatnij(Path::new(&t.p.cel));
+        }
+    }
+    /// Zadanie anulowane albo nieudane. Gdy nie ma dysku z jego plikami roboczymi, sprzątanie czeka na liście, także po zamknięciu programu.
+    fn porzuc_zadanie(&self, t: &Trwale) {
+        let korzen = |p: &Path| p.ancestors().last().map(|k| k.to_string_lossy().to_lowercase());
+        let nasze: Vec<_> = [&t.p.tmp, &t.p.cel].into_iter().filter(|s| !s.is_empty()).map(|s| korzen(Path::new(s))).collect();
+        // dyski ze źródłami nie mają tu nic do rzeczy, a mogą już nie wrócić
+        let dyski: Vec<_> = t.dyski.iter().filter(|d| nasze.contains(&korzen(&d.0))).cloned().collect();
+        let sa = trwale::dyski_wrocily(&dyski);
+        // pliki tymczasowe rozpakowania leżą też w podfolderach: szuka ich wątek pilnujący dysków
+        let glebiej = matches!(t.p.cmd.as_str(), "rozpakuj" | "odszyfruj") && t.p.wznowione;
+        if !sa || glebiej {
+            let mut pidy = t.p.pidy.clone();
+            pidy.push(std::process::id());
+            let q = Polecenie { cmd: t.p.cmd.clone(), tmp: t.p.tmp.clone(), cel: t.p.cel.clone(), pidy, wznowione: true, ..Default::default() };
+            let mut k = zamek(&self.k);
+            k.sprzatanie.push(Trwale { uid: t.uid.clone(), dyski, p: q, ..Default::default() });
+            k.wersja += 1;
+            drop(k);
+            self.utrwal();
+        }
+        if sa {
+            self.posprzataj(t, false);
         }
     }
     fn wykonaj(&self, p: &Polecenie, praca: &Praca) -> Result<Value, String> {
@@ -344,6 +373,8 @@ impl Serwer {
         if matches!(p.cmd.as_str(), "spakuj" | "zaszyfruj") && !p.cel.is_empty() {
             if let Ok(c) = std::path::absolute(&p.cel) {
                 p.tmp = rdzen::pakuj::tymczasowy(&c).to_string_lossy().into_owned();
+                // stan z chwili zlecenia: plik, który pojawi się, gdy zadanie czeka w kolejce, jest cudzy
+                p.cel_byl = Some(rdzen::pakuj::stan_celu(&c));
             }
         }
         self.wstaw(Zadanie::nowe(Trwale { uid: trwale::nowy_uid(), p, ..Default::default() }, &self.reg));
@@ -404,17 +435,7 @@ impl Serwer {
             _ => return,
         };
         drop(k);
-        if z.t.stoi.as_ref().is_some_and(|s| s.powod == Powod::Dysk) && !trwale::dyski_wrocily(&z.t.dyski) {
-            let t = &z.t;
-            let q = Polecenie { cmd: t.p.cmd.clone(), tmp: t.p.tmp.clone(), cel: t.p.cel.clone(), pidy: t.p.pidy.clone(), wznowione: t.p.wznowione, ..Default::default() };
-            let mut k = zamek(&self.k);
-            k.sprzatanie.push(Trwale { uid: t.uid.clone(), dyski: t.dyski.clone(), p: q, ..Default::default() });
-            k.wersja += 1;
-            drop(k);
-            self.utrwal();
-        } else {
-            self.posprzataj(&z.t, false);
-        }
+        self.porzuc_zadanie(&z.t);
         wypisz(wynik_json(&p.id, Err(ANULOWANO.into())));
         self.zmiana.notify_all();
     }
@@ -557,7 +578,12 @@ impl Serwer {
         }
         drop(m);
         match w {
-            Ok(zle) => zle.iter().for_each(|p| dziennik::wpis("BŁĄD", &format!("nieczytelna lista zadań: {}", p.display()))),
+            Ok(zle) => {
+                zle.iter().for_each(|p| dziennik::wpis("BŁĄD", &format!("nieczytelna lista zadań: {}", p.display())));
+                if !zle.is_empty() {
+                    wypisz(json!({"typ": "blad", "blad": "Windows nie odczytał listy przerwanych zadań, więc nie wracają do kolejki. Spróbuję znowu przy następnym uruchomieniu programu."}));
+                }
+            }
             Err(e) => dziennik::wpis("BŁĄD", &e),
         }
         let k = zamek(&self.k);
@@ -617,6 +643,9 @@ impl Serwer {
         !k.licza() && k.czekaja.is_empty()
     }
 
+    pub fn inne_pracuja(&self) -> bool {
+        trwale::inne_pracuja(zamek(&self.zapis).mag.as_ref())
+    }
     pub fn skonczone(&self) -> u64 {
         zamek(&self.k).skonczone
     }
@@ -626,12 +655,16 @@ impl Serwer {
         let mut widziane: HashSet<String> = HashSet::new();
         loop {
             std::thread::sleep(Duration::from_secs(2));
+            obce::usun_zalegle();
             let k = zamek(&self.k);
             let lista: Vec<Trwale> = if k.koniec || k.przerwa.is_some() { vec![] } else { k.stoja.iter().filter(|z| z.t.stoi.as_ref().is_some_and(|s| s.powod == Powod::Dysk)).map(|z| z.t.clone()).collect() };
             let sprzatanie = if k.koniec { vec![] } else { k.sprzatanie.clone() };
             drop(k);
             for t in sprzatanie.iter().filter(|t| trwale::dyski_wrocily(&t.dyski)) {
                 self.posprzataj(t, false);
+                if let Some(w) = t.p.wznowienie().filter(|_| t.p.tmp.is_empty()) {
+                    w.sprzatnij_glebiej(Path::new(&t.p.cel));
+                }
                 let mut k = zamek(&self.k);
                 k.sprzatanie.retain(|x| x.uid != t.uid);
                 k.wersja += 1;
@@ -658,6 +691,10 @@ impl Serwer {
         for z in k.trwaja.values_mut().filter(|z| ciezkie(&z.t.p.cmd)) {
             wiersze.push(postep(z, &stan));
         }
+        for z in k.trwaja.values().filter(|z| z.t.p.cmd == "prognoza") {
+            let po = &z.praca.postep;
+            wiersze.push(json!({"typ": "prognoza", "id": z.t.p.id, "etap": po.opis().0, "zrobione": po.zrobione.load(Relaxed), "wszystko": po.wszystko.load(Relaxed)}));
+        }
         if nr % 4 == 0 {
             for z in &k.czekaja {
                 let powod = match k.grupy.get(&z.t.p.grupa) {
@@ -670,7 +707,7 @@ impl Serwer {
                 wiersze.push(json!({"typ": "czeka", "id": z.t.p.id, "powod": powod}));
             }
         }
-        drop(k);
+        // pod blokadą: spóźniony postęp zadania, które właśnie stanęło, wyglądałby w oknie jak dalsza praca
         wiersze.into_iter().for_each(wypisz);
     }
 }

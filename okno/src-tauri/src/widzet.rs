@@ -619,6 +619,8 @@ unsafe extern "system" fn procedura(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
                 if let (Some(r), Some(p)) = (prostokat(h), prostokat(pasek)) {
                     let x = (r.left - p.left) as f32 / skala(pasek);
                     *zamek(&s.wskazane) = Some(x);
+                    // bez tego odświeżenie odesłałoby widżet na chwilę w stare miejsce
+                    *zamek(&s.miejsce) = Miejsce::Jest(r.left, r.right - r.left);
                     (s.zdarzenie)(Zdarzenie::Miejsce(x));
                     if let Some(t) = s.szukanie.get() {
                         t.unpark();

@@ -16,3 +16,7 @@ def folder():
 FOLDER = folder()
 ZRODLA = FOLDER / 'zrodla' if (FOLDER / 'zrodla').is_dir() else FOLDER
 NUMER = re.findall(r'WERSJA: &str = "([^"]+)"', (ZRODLA / 'cli/src/main.rs').read_text('utf-8'))[0]
+
+# każdy test i skrypt wydania importuje ten plik
+import sprzatanie
+sprzatanie.pilnuj()

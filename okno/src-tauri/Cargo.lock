@@ -1904,6 +1904,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "nazwy"
+version = "0.0.1"
+dependencies = [
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "ndk"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3014,6 +3021,7 @@ version = "0.1.0"
 dependencies = [
  "drag",
  "dziennik",
+ "nazwy",
  "rfd",
  "serde",
  "serde_json",

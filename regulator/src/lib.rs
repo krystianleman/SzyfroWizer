@@ -38,6 +38,8 @@ struct Flagi {
     /// zadanie choć raz stało: pauza albo czekanie na pamięć
     stalo: AtomicBool,
     rodzic: Option<Sterowanie>,
+    /// człowiek czeka na wynik: bez kolejki do procesora i zwalniania
+    pilne: AtomicBool,
 }
 
 /// Pauza i anulowanie jednego zadania. Kopia (`clone`) steruje tym samym zadaniem.
@@ -80,6 +82,9 @@ impl Sterowanie {
     pub fn czeka_na_pamiec(&self) -> bool {
         self.0.czeka.load(Relaxed) > 0
     }
+    pub fn ustaw_pilne(&self) {
+        self.0.pilne.store(true, Relaxed)
+    }
     pub fn stalo(&self) -> bool {
         self.0.stalo.load(Relaxed)
     }
@@ -118,9 +123,46 @@ pub struct Regulator {
     ram: pamiec::Ram,
     stan: Mutex<Stan>,
     pomiar: OnceLock<Thread>,
+    /// ile trwa prac pilnych
+    pilne: Mutex<u32>,
+}
+
+/// Krótka praca, na którą czeka człowiek (prognoza): zwykły priorytet i pamięć od razu.
+/// Tworzy ją i oddaje ten sam wątek.
+pub struct Pilna {
+    regulator: Arc<Regulator>,
+    pub watki: usize,
+    _ram: Rezerwacja,
+}
+impl Drop for Pilna {
+    fn drop(&mut self) {
+        windows::priorytet_watku(false);
+        self.regulator.zmien_pilne(false);
+    }
+}
+/// Każdy wątek pracy pilnej woła to na początku.
+pub fn watek_pilny() {
+    windows::priorytet_watku(true);
 }
 
 impl Regulator {
+    /// Tyle wątków, na ile starcza pamięci (najmniej dwa). Nie czeka na budżet: przy zajętym komputerze czekałaby bez końca.
+    pub fn pilna_praca(self: &Arc<Self>, na_watek: u64, st: &Sterowanie) -> Pilna {
+        let wolne = self.zrodlo.pamiec().do_przydzialu.saturating_sub(300 << 20);
+        let watki = ((wolne / na_watek.max(1)) as usize).clamp(2, self.watki().max(2));
+        st.ustaw_pilne();
+        self.zmien_pilne(true);
+        watek_pilny();
+        Pilna { regulator: self.clone(), watki, _ram: self.rezerwuj_od_razu(watki as u64 * na_watek, st) }
+    }
+    fn zmien_pilne(&self, wiecej: bool) {
+        let mut n = zablokuj(&self.pilne);
+        *n = if wiecej { *n + 1 } else { *n - 1 };
+        if *n == wiecej as u32 {
+            self.zrodlo.pilnie(wiecej);
+        }
+    }
+
     /// Obniża priorytet procesu do IDLE i uruchamia pomiar co 200 ms.
     /// `budzet_ram`: limit użytkownika w bajtach, `None` = automatycznie.
     pub fn start(budzet_ram: Option<u64>) -> Arc<Regulator> {
@@ -136,6 +178,7 @@ impl Regulator {
             ram: Default::default(),
             stan: Mutex::default(),
             pomiar: OnceLock::new(),
+            pilne: Mutex::default(),
         });
         // Budżet i stan muszą być znane przed pierwszą rezerwacją. CPU zmierzy pierwszy takt.
         let p = Pomiar { ram: r.zrodlo.pamiec(), ..Default::default() };
@@ -178,9 +221,10 @@ impl Regulator {
                 let nr = r.miejsca.takt.fetch_add(1, Relaxed) + 1;
                 let bezruch = nr.saturating_sub(r.miejsca.ruch.load(Relaxed)) >= ZASTOJ;
                 r.ram.zastoj.store(popyt.ktos_czeka && bezruch && p.cpu_my < 3.0, Relaxed);
-                if oszczednie != Some(d.oszczednie) {
-                    r.zrodlo.oszczednie(d.oszczednie);
-                    oszczednie = Some(d.oszczednie);
+                let eko = d.oszczednie && sprobuj(&r.pilne).is_none_or(|n| *n == 0);
+                if oszczednie != Some(eko) {
+                    r.zrodlo.oszczednie(eko);
+                    oszczednie = Some(eko);
                 }
                 if let Some(o) = r.miejsca.takt() {
                     obsada = o;
@@ -221,6 +265,13 @@ impl Regulator {
 
     /// Wołana co ok. 64 KB pracy. Śpi podczas pauzy i gdy trzeba zwolnić; `false` = anulowano.
     pub fn bramka(&self, st: &Sterowanie) -> bool {
+        if st.0.pilne.load(Relaxed) {
+            self.miejsca.odnotuj_ruch();
+            while st.wstrzymane() && !st.anulowane() {
+                std::thread::sleep(miejsca::DRZEMKA);
+            }
+            return !st.anulowane();
+        }
         self.miejsca.bramka(st)
     }
 

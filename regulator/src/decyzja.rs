@@ -3,11 +3,16 @@
 pub(crate) const GB: u64 = 1 << 30;
 /// Taktów w 2 sekundach (takt = 200 ms).
 pub(crate) const DWIE_SEKUNDY: usize = 10;
-/// Tyle CPU innych programów to zwykły szum tła.
-const SZUM: f32 = 10.0;
-const MOC_MIN: f32 = 5.0;
-/// Przyrost mocy na takt: od zera do pełnej w 5 s.
-const PRZYROST: f32 = 4.0;
+/// Tyle procesora ma być zajęte razem z innymi programami: bierzemy wszystko poza tym marginesem.
+const CEL: f32 = 98.0;
+/// Do tylu obciążenia od innych mówimy, że komputer jest wolny.
+const SZUM: f32 = 5.0;
+/// Średnia z tylu taktów (1 s): krótkie skoki nie marnują wolnej mocy, a priorytet IDLE i tak daje innym pierwszeństwo.
+const OKNO: usize = 5;
+/// Przy procesorze zajętym w całości praca prawie stoi, ale rusza sama, gdy tylko coś się zwolni.
+const MOC_MIN: f32 = 2.0;
+/// Przyrost mocy na takt: od zera do pełnej w 1 s.
+const PRZYROST: f32 = 20.0;
 
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub(crate) enum Ekran {
@@ -63,7 +68,9 @@ pub(crate) struct Konfig {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Pamiec {
     moc: f32,
-    okno: [f32; DWIE_SEKUNDY],
+    /// dodatek do mocy, gdy wątki czekają na dysk i zostaje wolny procesor
+    dodatek: f32,
+    okno: [f32; OKNO],
     poz: usize,
     udzial_ram: f32,
     budzet: Option<u64>,
@@ -74,7 +81,7 @@ pub(crate) struct Pamiec {
 
 impl Default for Pamiec {
     fn default() -> Pamiec {
-        Pamiec { moc: 100.0, okno: [0.0; DWIE_SEKUNDY], poz: 0, udzial_ram: 100.0, budzet: None, bieg: 0, inny_bieg: 0, od_kiedy: 0 }
+        Pamiec { moc: CEL, dodatek: 0.0, okno: [0.0; OKNO], poz: 0, udzial_ram: 100.0, budzet: None, bieg: 0, inny_bieg: 0, od_kiedy: 0 }
     }
 }
 
@@ -90,9 +97,9 @@ pub(crate) struct Decyzja {
     pub powod: String,
 }
 
-/// Stała rezerwa RAM dla systemu: 1/8 pamięci, od 1 do 4 GB.
+/// Pamięć zostawiana systemowi: 2%, od 512 MB do 2 GB. Gdy zabiera ją inny program, budżet maleje w następnym takcie.
 pub(crate) fn rezerwa(calosc: u64) -> u64 {
-    (calosc / 8).clamp(GB, 4 * GB)
+    (calosc / 50).clamp(GB / 2, 2 * GB)
 }
 
 /// Pamięć zarezerwowana, ale jeszcze niezajęta, nadal wygląda na wolną: odejmujemy ją.
@@ -101,7 +108,7 @@ pub(crate) fn naprawde_wolne(r: &StanRam, zajety: u64) -> u64 {
 }
 
 fn moc_przy(inne: f32) -> f32 {
-    (100.0 - 1.2 * (inne - SZUM).max(0.0)).clamp(MOC_MIN, 100.0)
+    (CEL - inne).clamp(MOC_MIN, CEL)
 }
 
 fn ktory_bieg(procent: u8) -> u8 {
@@ -119,8 +126,8 @@ pub(crate) fn decyduj(k: &Konfig, stara: &Pamiec, p: &Pomiar, d: &Popyt) -> (Pam
 
     // ---------- CPU ----------
     n.okno[n.poz] = p.cpu_inne;
-    n.poz = (n.poz + 1) % DWIE_SEKUNDY;
-    let szczyt = n.okno.iter().fold(0.0f32, |a, &b| a.max(b));
+    n.poz = (n.poz + 1) % OKNO;
+    let srednia = n.okno.iter().sum::<f32>() / OKNO as f32;
 
     let mut sufit = (100.0f32, String::new());
     let mut ogranicz = |do_ilu: f32, powod: String| {
@@ -130,8 +137,8 @@ pub(crate) fn decyduj(k: &Konfig, stara: &Pamiec, p: &Pomiar, d: &Popyt) -> (Pam
     };
     match p.ekran {
         Ekran::Gra => ogranicz(20.0, "gra na pełnym ekranie".into()),
-        Ekran::Pelny => ogranicz(50.0, "film lub program na pełnym ekranie".into()),
-        Ekran::Prezentacja => ogranicz(50.0, "trwa prezentacja".into()),
+        Ekran::Pelny => ogranicz(75.0, "film lub program na pełnym ekranie".into()),
+        Ekran::Prezentacja => ogranicz(75.0, "trwa prezentacja".into()),
         Ekran::Zwykly => {}
     }
     match p.bateria {
@@ -139,14 +146,25 @@ pub(crate) fn decyduj(k: &Konfig, stara: &Pamiec, p: &Pomiar, d: &Popyt) -> (Pam
         Some(_) => ogranicz(50.0, "praca na baterii".into()),
         None => {}
     }
+    // tryb oszczędny Windows zwalnia zegar; zajęty procesor to nie powód, bo resztę mamy wykorzystać
+    let oszczednie = sufit.0 <= 50.0;
     let teraz = moc_przy(p.cpu_inne).min(sufit.0);
-    let spokojnie = moc_przy(szczyt).min(sufit.0);
-    if teraz < n.moc {
-        n.moc = teraz; // zwalnia od razu
-    } else if spokojnie > n.moc {
-        n.moc = (n.moc + PRZYROST).min(spokojnie); // przyspiesza po 2 s spokoju, małymi krokami
-    }
-    let watki = n.moc / 100.0 * k.watki_max as f32;
+    let spokojnie = moc_przy(srednia).min(sufit.0);
+    n.moc = if spokojnie < n.moc { spokojnie } else { (n.moc + PRZYROST).min(spokojnie) };
+    // Przyznane wątki nie liczą bez przerwy, więc sprawdzamy, ile naprawdę zajęły. Przy samym czekaniu
+    // na dysk więcej wątków nic nie da. Najwyżej podwajamy: gdy inni ruszą, dodatek maleje razem z mocą.
+    let wolne = CEL - p.cpu_inne - p.cpu_my;
+    n.dodatek += if wolne < 0.0 {
+        1.5 * wolne
+    } else if p.cpu_my > 0.3 * n.moc {
+        0.25 * wolne
+    } else {
+        -0.1 * n.dodatek
+    };
+    let jeden = 100.0 / k.watki_max as f32;
+    let najwyzej = if sufit.0 < 100.0 { 0.0 } else { n.moc.max(jeden).min(100.0 - n.moc) };
+    n.dodatek = n.dodatek.clamp(0.0, najwyzej);
+    let watki = (n.moc + n.dodatek) / 100.0 * k.watki_max as f32;
 
     // ---------- RAM ----------
     // Budżet = to, co już zajęliśmy + to, co system może dać ponad swoją rezerwę.
@@ -184,9 +202,9 @@ pub(crate) fn decyduj(k: &Konfig, stara: &Pamiec, p: &Pomiar, d: &Popyt) -> (Pam
             } else {
                 "mało wolnej pamięci".into()
             }
-        } else if n.moc >= 99.0 {
+        } else if n.moc >= CEL - SZUM {
             "komputer wolny, pełna moc".into()
-        } else if teraz > n.moc + 0.5 && p.cpu_inne <= 2.0 * SZUM {
+        } else if teraz > n.moc + 0.5 && p.cpu_inne <= 4.0 * SZUM {
             "procesor się zwolnił, przyspieszam".into()
         } else if sufit.0 <= n.moc + 0.5 {
             sufit.1
@@ -201,7 +219,7 @@ pub(crate) fn decyduj(k: &Konfig, stara: &Pamiec, p: &Pomiar, d: &Popyt) -> (Pam
         watki: (watki.round() as u32).max(1),
         promil: (watki * 1000.0).clamp(1.0, 1000.0) as u32,
         budzet,
-        oszczednie: teraz.min(spokojnie) <= 50.0,
+        oszczednie,
         bieg: n.bieg,
         procent,
         powod,

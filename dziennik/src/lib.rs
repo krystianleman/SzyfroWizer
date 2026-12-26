@@ -30,7 +30,6 @@ pub fn start(program: &'static str, wersja: &str, pomin: fn(&str) -> bool) {
     if KTO.set(Kto { program, wersja: wersja.into() }).is_err() {
         return;
     }
-    let zwykly = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |i| {
         let gdzie = i.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
         if pomin(&gdzie) {
@@ -40,7 +39,8 @@ pub fn start(program: &'static str, wersja: &str, pomin: fn(&str) -> bool) {
         // po grawisie Rust wypisuje dane, na których się potknął, a mogą to być fragmenty hasła
         let co: String = co.split('`').next().unwrap_or("").chars().take(500).collect();
         wpis("AWARIA", &format!("{co}\nmiejsce: {gdzie}, wątek: {}", std::thread::current().name().unwrap_or("bez nazwy")));
-        zwykly(i);
+        // zwykły opis Rusta niesie pełną treść, a okno zapisuje i pokazuje to, co silnik wypisze na stderr
+        let _ = writeln!(std::io::stderr(), "awaria: {}, miejsce: {gdzie}", bez_hasel(&co));
     }));
 }
 

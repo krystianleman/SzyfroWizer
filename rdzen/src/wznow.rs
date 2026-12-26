@@ -27,6 +27,8 @@ const WERSJA: u32 = 1;
 /// Tyle numerów bloków rezerwujemy naraz.
 const REZERWACJA: u32 = 1024;
 const MAX_RAMKA: usize = 64 << 20;
+/// Wpis bez danych (rezerwacja numerów) razem z ochroną Windows jest dużo krótszy.
+const MALY_WPIS: usize = 4096;
 const PORCJA: usize = 4 << 20;
 const FRAGMENT: usize = 40;
 
@@ -96,6 +98,8 @@ pub struct Odczyt {
     pub kopia: u64,
     pub koniec: Option<Podsumowanie>,
     dlugosc: u64,
+    /// za ostatnim dobrym wpisem leży ucięty: rezerwacja `numery` jest większa niż zapisana w dzienniku
+    uciety: bool,
 }
 
 impl Odczyt {
@@ -106,7 +110,8 @@ impl Odczyt {
         Self::czytaj(tmp, &p, chron).map_err(|e| io("nie mogę odczytać dziennika postępu", &p, e))
     }
     fn czytaj(tmp: &Path, p: &Path, chron: Ochrona) -> std::io::Result<Option<Odczyt>> {
-        let brak = |e: std::io::Error| if e.kind() == std::io::ErrorKind::NotFound { Ok(None) } else { Err(e) };
+        // „nie ma ścieżki” zgłasza też odłączony dysk, a wtedy postęp dalej na nim jest
+        let brak = |e: std::io::Error| if e.kind() == std::io::ErrorKind::NotFound && crate::dysk::dostepny(p) { Ok(None) } else { Err(e) };
         let f = match File::open(p) {
             Ok(f) => f,
             Err(e) => return brak(e),
@@ -125,7 +130,7 @@ impl Odczyt {
                         Some(k) => { let Some(l) = Klucze::wczytaj(&k.warstwy, &bajty) else { return Ok(None) }; Some((k, l)) }
                         None => None,
                     };
-                    w = Some(Odczyt { id, start, krypto, numery: 0, bloki: HashMap::new(), znane: HashMap::new(), pliki: HashMap::new(), domkniecie: None, podzial: false, kopia: 0, koniec: None, dlugosc: 0 });
+                    w = Some(Odczyt { id, start, krypto, numery: 0, bloki: HashMap::new(), znane: HashMap::new(), pliki: HashMap::new(), domkniecie: None, podzial: false, kopia: 0, koniec: None, dlugosc: 0, uciety: false });
                 }
                 (None, _) => return Ok(None),
                 (Some(o), Rekord::Numery(n)) => o.numery = o.numery.max(n),
@@ -170,7 +175,7 @@ impl Odczyt {
             match koncowka(p, dl)? {
                 Koncowka::Brak => {}
                 // w uciętym wpisie mogła być rezerwacja numerów: następna zaczyna się za nią
-                Koncowka::Ucieta => o.numery = o.numery.saturating_add(REZERWACJA),
+                Koncowka::Ucieta => (o.numery, o.uciety) = (o.numery.saturating_add(REZERWACJA), true),
                 // zły wpis w środku: nie wiadomo, które numery bloków są już zużyte, a klucz nie może zaszyfrować dwóch treści tym samym
                 Koncowka::Zla => return Ok(None),
             }
@@ -222,8 +227,17 @@ fn koncowka(p: &Path, od: u64) -> std::io::Result<Koncowka> {
     if b.is_empty() {
         return Ok(Koncowka::Brak);
     }
-    let ostatni = b.len() < 12 || u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize + 12 >= b.len();
-    Ok(if ostatni || b.iter().all(|x| *x == 0) { Koncowka::Ucieta } else { Koncowka::Zla })
+    if b.len() < 12 || b.iter().all(|x| *x == 0) {
+        return Ok(Koncowka::Ucieta);
+    }
+    let dl = |i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]) as usize;
+    // zepsute pole długości udaje ucięty wpis. Rezerwacje numerów to małe wpisy: jeśli dalej leży choć jeden dobry, przepadło ich więcej
+    let dalszy = |i: usize| {
+        let (n, od) = (dl(i), i + 12);
+        n > 0 && n <= MALY_WPIS && od + n <= b.len() && blake3::hash(&b[od..od + n]).as_bytes()[..8] == b[i + 4..od]
+    };
+    let ostatni = dl(0) <= MAX_RAMKA && dl(0) + 12 >= b.len();
+    Ok(if ostatni && !(1..b.len() - 12).any(dalszy) { Koncowka::Ucieta } else { Koncowka::Zla })
 }
 
 /// Ramka: długość u32, początek BLAKE3 8 B, treść. Zwraca treść i ile bajtów zajęła; None = koniec albo zły wpis.
@@ -276,6 +290,7 @@ fn zamek<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 impl Zapis {
     pub fn nowy(tmp: &Path, chron: Ochrona, id: &str, start: usize, krypto: Option<(&Krypto, &Klucze)>) -> Wynik<Zapis> {
         let p = sciezka(tmp);
+        obce::zapomnij(&p);
         let f = File::create(&p).map_err(|e| io("nie mogę utworzyć", &p, e))?;
         let z = Zapis { p, chron, f: Mutex::new(f), czeka: Mutex::default() };
         let klucze = krypto.map(|k| k.1.zapisz()).unwrap_or_default();
@@ -287,12 +302,21 @@ impl Zapis {
         let p = sciezka(tmp);
         let otworz = || -> std::io::Result<File> {
             let mut f = File::options().write(true).open(&p)?;
-            f.set_len(o.dlugosc)?;
-            f.seek(SeekFrom::End(0))?;
+            if !o.uciety {
+                f.set_len(o.dlugosc)?;
+            }
+            f.seek(SeekFrom::Start(o.dlugosc))?;
             Ok(f)
         };
         let f = otworz().map_err(|e| io("nie mogę otworzyć", &p, e))?;
-        Ok(Zapis { p, chron, f: Mutex::new(f), czeka: Mutex::default() })
+        let z = Zapis { p, chron, f: Mutex::new(f), czeka: Mutex::default() };
+        if o.uciety {
+            // ucięty wpis jest jedynym śladem, że numery mogły pójść dalej: znika dopiero, gdy rezerwacja jest zapisana
+            z.dopisz(&Rekord::Numery(o.numery), &[])?;
+            let mut f = zamek(&z.f);
+            f.stream_position().and_then(|k| f.set_len(k)).map_err(|e| io("błąd zapisu", &z.p, e))?;
+        }
+        Ok(z)
     }
 
     fn dopisz(&self, r: &Rekord, bajty: &[u8]) -> Wynik<()> {
@@ -386,5 +410,59 @@ impl Zapis {
     }
     pub fn koniec(&self, pod: &Podsumowanie) -> Wynik<()> {
         self.dopisz(&Rekord::Koniec(pod.clone()), &[])
+    }
+}
+
+#[cfg(test)]
+mod testy {
+    use super::*;
+
+    fn chron(b: &[u8], _: bool) -> Option<Vec<u8>> {
+        Some(b.to_vec())
+    }
+    /// Szyfrowany dziennik z rezerwacjami 1024, 2048, 3072; zwraca, gdzie kończy się każdy wpis.
+    fn dziennik(tmp: &Path) -> Vec<u64> {
+        let (k, klucze) = Krypto::nowe(szyfry::czytaj_kaskade("xchacha20").unwrap(), &[szyfry::NowyZamek::Otwarty]).unwrap();
+        std::fs::write(tmp, [0; 100]).unwrap();
+        let z = Zapis::nowy(tmp, chron, "id", 10, Some((&k, &klucze))).unwrap();
+        let dl = || std::fs::metadata(sciezka(tmp)).unwrap().len();
+        let mut w = vec![dl()];
+        for n in 0..3 {
+            z.rezerwuj(n * REZERWACJA).unwrap();
+            w.push(dl());
+        }
+        w
+    }
+
+    #[test]
+    fn numery_po_uszkodzeniu() {
+        let f = std::env::temp_dir().join(format!("szw_wznow_{}", std::process::id()));
+        std::fs::create_dir_all(&f).unwrap();
+        let tmp = f.join("a.tmp");
+        let psuj = |zmien: &dyn Fn(&mut Vec<u8>, &[u64])| {
+            let k = dziennik(&tmp);
+            let mut b = std::fs::read(sciezka(&tmp)).unwrap();
+            zmien(&mut b, &k);
+            std::fs::write(sciezka(&tmp), b).unwrap();
+            Odczyt::wczytaj(&tmp, chron).unwrap()
+        };
+        assert_eq!(psuj(&|_, _| {}).unwrap().numery, 3 * REZERWACJA);
+        // zepsuta długość drugiej rezerwacji, a trzecia dobra: nie wiadomo, które numery są zużyte
+        for dl in [u32::MAX, 5000, 60 << 20] {
+            assert!(psuj(&|b, k| b[k[1] as usize..][..4].copy_from_slice(&dl.to_le_bytes())).is_none(), "{dl}");
+        }
+        // ucięty ostatni wpis: zapas numerów, który przetrwa następne przerwanie
+        for ile in [3, 15] {
+            let o = psuj(&|b, k| b.truncate(k[2] as usize + ile)).unwrap();
+            assert!(o.uciety && o.numery == 3 * REZERWACJA);
+            drop(Zapis::dalej(&tmp, chron, &o).unwrap());
+            let o = Odczyt::wczytaj(&tmp, chron).unwrap().unwrap();
+            assert!(!o.uciety && o.numery == 3 * REZERWACJA);
+        }
+        std::fs::remove_dir_all(&f).unwrap();
+        // brak pliku na działającym dysku to co innego niż brak dysku
+        assert!(Odczyt::wczytaj(&tmp, chron).unwrap().is_none());
+        let brak = ('D'..='Z').map(|c| PathBuf::from(format!("{c}:\\"))).find(|p| std::fs::metadata(p).is_err()).unwrap();
+        assert!(Odczyt::wczytaj(&brak.join("a.tmp"), chron).is_err());
     }
 }

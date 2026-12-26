@@ -118,7 +118,10 @@ function przejete(m) {
       $("trwajace").append(z.el);
       nowe++;
     }
-    z.sierota = z.haslo = z.zawieszone = z.odPoczatku = false;
+    z.sierota = z.haslo = false;
+    // w przerwie silnik już o tym nie powie, a pierwszy postęp i tak to wyzeruje
+    z.zawieszone = true;
+    z.odPoczatku = !t.od_miejsca;
     z.stan = t.pauza ? "pauza" : "czeka";
     z.powod = t.od_miejsca ? "Wracam do przerwanej pracy" : "Zaczynam przerwane zadanie od początku";
     z.cz.anuluj.disabled = z.cz.pauza.disabled = false;
@@ -184,11 +187,13 @@ function pauza(z) {
 async function anuluj(z) {
   // po błędzie hasła silnik zakończył to zadanie i na „anuluj” nie odpowie
   if (z.haslo) return zakoncz(z, { ok: false, anulowane: true });
+  // nowy silnik zna to zadanie pod innym numerem: anuluje je `przejete`
+  if (z.sierota) { anulowaneBezSilnika.add(z.nr); return zakoncz(z, { ok: false, anulowane: true }); }
   z.cz.anuluj.disabled = z.cz.pauza.disabled = true;
   z.cz.etap.textContent = "Anuluję…";
-  await Silnik.wyslij({ cmd: "anuluj", id: z.id }).catch(() => { if (z.sierota) anulowaneBezSilnika.add(z.nr); zakoncz(z, { ok: false, anulowane: true }); });
+  await Silnik.wyslij({ cmd: "anuluj", id: z.id }).catch(() => { zakoncz(z, { ok: false, anulowane: true }); });
 }
-export const anulujWszystkie = () => Promise.all(trwa().map(anuluj));
+export const anulujWszystkie = () => Promise.all(niedokonczone().map(anuluj));
 function usun(z) {
   zadania.delete(z.id);
   z.el.remove();
@@ -232,15 +237,15 @@ function wynik(z, w, pisz) {
     else if (w.test && w.test !== "NOT_RUN") { z.uwagi = true; pisz("zle", "Test odczytu nie przeszedł: " + w.test + ". Nie usuwaj oryginałów."); }
     else pisz("uwaga", "Bez testu odczytu.");
     if (w.zrodla_usuniete) pisz("dobrze", "Pliki źródłowe przeniesione do Kosza.");
-    else if (z.cmd.po_sukcesie === "kosz") { z.uwagi = true; pisz("uwaga", w.uwaga ? w.uwaga[0].toUpperCase() + w.uwaga.slice(1) + "." : "Pliki źródłowe zostały na miejscu."); }
+    // także przy usuniętych źródłach: archiwum mogło dostać inną nazwę
+    if (w.uwaga || (z.cmd.po_sukcesie === "kosz" && !w.zrodla_usuniete)) { z.uwagi = true; pisz("uwaga", w.uwaga ? duza(w.uwaga) + "." : "Pliki źródłowe zostały na miejscu."); }
     listaUwag(z, w.pominiete, (n) => `Nie spakowano ${plikow(n)}`);
     pokaz(w.plik || z.cmd.cel);
   } else if (z.rodzaj === "rozpakuj" || z.rodzaj === "odszyfruj") {
     pisz("", el("strong", {}, plikow(w.plikow || 0)), `, ${bajty(w.bajtow || 0)}${wCzasie}`);
     if (w.wewnetrzne?.length) pisz("", `Rozpakowano też archiwum z wnętrza: ${w.wewnetrzne.join(", ")}.`);
     if (w.archiwum_usuniete) pisz("dobrze", "Archiwum przeniesione do Kosza.");
-    else if (z.cmd.po_sukcesie === "kosz") { z.uwagi = true; pisz("uwaga", w.uwaga ? w.uwaga[0].toUpperCase() + w.uwaga.slice(1) + "." : "Archiwum zostało na miejscu."); }
-    else if (w.uwaga) { z.uwagi = true; pisz("uwaga", w.uwaga[0].toUpperCase() + w.uwaga.slice(1) + "."); }
+    if (w.uwaga || (z.cmd.po_sukcesie === "kosz" && !w.archiwum_usuniete)) { z.uwagi = true; pisz("uwaga", w.uwaga ? duza(w.uwaga) + "." : "Archiwum zostało na miejscu."); }
     listaUwag(z, w.pominiete, (n) => `Pominięto ${plikow(n)}`);
     pokaz(w.folder || z.cmd.cel, "Otwórz folder");
   } else if (z.rodzaj === "sprawdz") {

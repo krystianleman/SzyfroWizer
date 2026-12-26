@@ -41,7 +41,16 @@ pub struct Ustawienia {
     pub ram: u64,
     /// pamięć jednego wątku rozpakowującego (bez samego bloku)
     pub ram_odczyt: u64,
+    /// ekstremalnie szybko (tylko Zstandard, poziom 1); odczyt jest ten sam
+    pub turbo: bool,
 }
+impl Ustawienia {
+    pub fn turbo(self, tak: bool) -> Self {
+        Ustawienia { turbo: tak && self.poziom == 1, ..self }
+    }
+}
+/// Ujemny poziom Zstandard: szybszy od pierwszego, słabiej ściska.
+const TURBO: i32 = -5;
 
 pub fn ustawienia(poziom: u8, slownik_mb: usize) -> Ustawienia {
     let p = poziom.min(12);
@@ -59,7 +68,7 @@ pub fn ustawienia(poziom: u8, slownik_mb: usize) -> Ustawienia {
         5..=9 => (2, lzma(p, blok, Klasa::Inne).get_memory_usage() as u64 * 1024, blok as u64),
         _ => (3, cm::pamiec(p, blok), cm::pamiec(p, blok)),
     };
-    Ustawienia { silnik, poziom: p, blok, ram: ram + 2 * MB as u64, ram_odczyt: ram_odczyt + 2 * MB as u64 }
+    Ustawienia { silnik, poziom: p, blok, ram: ram + 2 * MB as u64, ram_odczyt: ram_odczyt + 2 * MB as u64, turbo: false }
 }
 
 fn lzma(p: u8, blok: usize, k: Klasa) -> LzmaOptions {
@@ -117,9 +126,11 @@ pub fn pakuj(d: Vec<u8>, u: &Ustawienia, k: Klasa, krok: Krok) -> Wynik<(u8, u8,
     let we = przefiltrowane.as_deref().unwrap_or(&d);
     let wy = match u.silnik {
         1 => {
-            let mut w = zstd::Encoder::new(Vec::with_capacity(we.len() / 3), [1, 3, 9, 19][u.poziom as usize - 1]).map_err(|e| e.to_string())?;
-            let _ = w.window_log((usize::BITS - (we.len().max(1 << 17) - 1).leading_zeros()).min(30));
-            let _ = w.long_distance_matching(we.len() > 8 * MB);
+            let mut w = zstd::Encoder::new(Vec::with_capacity(we.len() / 3), if u.turbo { TURBO } else { [1, 3, 9, 19][u.poziom as usize - 1] }).map_err(|e| e.to_string())?;
+            if !u.turbo {
+                let _ = w.window_log((usize::BITS - (we.len().max(1 << 17) - 1).leading_zeros()).min(30));
+                let _ = w.long_distance_matching(we.len() > 8 * MB);
+            }
             let _ = w.set_pledged_src_size(Some(we.len() as u64));
             karm(&mut w, we, krok)?;
             w.finish().map_err(|e| e.to_string())?

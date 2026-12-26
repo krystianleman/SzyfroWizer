@@ -92,6 +92,15 @@ impl Regulator {
         Some(Rezerwacja { regulator: self.clone(), nr, bajty })
     }
 
+    /// Bez kolejki i ponad budżet: pozostałe zadania dostaną w tym czasie odpowiednio mniej.
+    pub(crate) fn rezerwuj_od_razu(self: &Arc<Self>, bajty: u64, st: &Sterowanie) -> Rezerwacja {
+        let mut k = zablokuj(&self.ram.ksiega);
+        k.numer += 1;
+        let nr = k.numer;
+        k.przyznane.insert(nr, (bajty, st.clone()));
+        Rezerwacja { regulator: self.clone(), nr, bajty }
+    }
+
     /// Przyznaje pamięć po kolei. Wstrzymani i anulowani nie blokują kolejki.
     fn rozdziel(&self, k: &mut Ksiega) {
         let mut i = 0;

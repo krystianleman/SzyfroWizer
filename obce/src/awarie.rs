@@ -56,21 +56,66 @@ impl Wznowienie {
     }
 }
 
+impl Wznowienie {
+    /// To samo we wszystkich podfolderach: rozpakowanie trzyma plik tymczasowy obok docelowego.
+    pub fn sprzatnij_glebiej(&self, folder: &Path) {
+        if !self.pidy.iter().any(|p| *p != std::process::id()) {
+            return;
+        }
+        let mut stos = vec![folder.to_path_buf()];
+        while let Some(f) = stos.pop() {
+            self.sprzatnij(&f);
+            // dowiązania i punkty montowania nie są tu folderami, więc nie wyjdziemy poza `folder`
+            stos.extend(std::fs::read_dir(&f).into_iter().flatten().flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path()));
+        }
+    }
+}
+
 /// Pliki tymczasowe, których nie dało się usunąć, bo zniknął dysk.
 static ZALEGLE: Mutex<Vec<PathBuf>> = Mutex::new(vec![]);
 
 /// Usuwa plik tymczasowy albo zapamiętuje go do `usun_zalegle`.
 pub fn skasuj(p: &Path) {
-    let w = if p.is_dir() { std::fs::remove_dir_all(p) } else { std::fs::remove_file(p) };
-    // 2: pliku nie ma; „nie ma ścieżki” zgłasza też odłączony dysk
-    if w.is_err_and(|e| e.raw_os_error() != Some(2)) {
-        ZALEGLE.lock().unwrap_or_else(|e| e.into_inner()).push(p.to_path_buf());
+    let udane = usuniety(p);
+    let mut z = zalegle();
+    z.retain(|x| x != p);
+    if !udane {
+        z.push(p.to_path_buf());
     }
 }
-/// Druga próba, gdy dysk już wrócił.
+fn zalegle() -> std::sync::MutexGuard<'static, Vec<PathBuf>> {
+    ZALEGLE.lock().unwrap_or_else(|e| e.into_inner())
+}
+fn usuniety(p: &Path) -> bool {
+    let w = if p.is_dir() { std::fs::remove_dir_all(p) } else { std::fs::remove_file(p) };
+    // 2: pliku nie ma; „nie ma ścieżki” zgłasza też odłączony dysk
+    w.is_ok() || std::fs::symlink_metadata(p).is_err_and(|e| nie_istnieje(p, &e))
+}
+/// Pliku na pewno nie ma: jego dysk odpowiada.
+fn nie_istnieje(p: &Path, e: &std::io::Error) -> bool {
+    e.raw_os_error() == Some(2) || e.raw_os_error() == Some(3) && p.ancestors().last().is_some_and(|k| std::fs::metadata(k).is_ok())
+}
+/// Pod tą nazwą powstaje właśnie nowy plik: dawne polecenie usunięcia już go nie dotyczy.
+pub fn zapomnij(p: &Path) {
+    zalegle().retain(|x| x != p);
+}
+/// Kolejna próba, gdy dysk już wrócił. Pliki z dysku, którego nadal nie ma, zostają na liście.
 pub fn usun_zalegle() {
-    let z = std::mem::take(&mut *ZALEGLE.lock().unwrap_or_else(|e| e.into_inner()));
-    z.iter().filter(|p| std::fs::symlink_metadata(p).is_ok()).for_each(|p| skasuj(p));
+    let lista = zalegle().clone();
+    for p in lista {
+        // pytanie do martwego dysku potrafi trwać, więc bez blokady
+        match std::fs::symlink_metadata(&p) {
+            Ok(_) => {
+                // usunięcie pod blokadą: `zapomnij` nie może wypaść między sprawdzeniem listy a skasowaniem nowego pliku
+                let mut z = zalegle();
+                if z.contains(&p) && usuniety(&p) {
+                    z.retain(|x| *x != p);
+                }
+            }
+            Err(e) if nie_istnieje(&p, &e) => zapomnij(&p),
+            Err(_) => {}
+        }
+    }
 }
 
 /// Czy oba pliki mają tę samą treść. Kłopot z odczytem znaczy „nie”.
@@ -115,5 +160,45 @@ mod testy {
         assert!(dysk_zniknal(&e(21)) && dysk_zniknal(&e(1167)) && !dysk_zniknal(&e(5)) && !dysk_zniknal(&e(1117)));
         assert!(brak_miejsca(&e(112)) && przerywa(&e(112)) && !przerywa(&e(2)));
         assert_eq!(kod_windows("bez kodu"), None);
+    }
+
+    #[test]
+    fn zalegle_pliki() {
+        let f = std::env::temp_dir().join(format!("szw_zalegle_{}", std::process::id()));
+        std::fs::create_dir_all(&f).unwrap();
+        let (a, b) = (f.join("a"), f.join("b"));
+        // otwarty bez zgody na usuwanie: nie da się go skasować
+        let otworz = |p: &Path| std::os::windows::fs::OpenOptionsExt::share_mode(File::options().create(true).truncate(true).write(true), 0).open(p).unwrap();
+        let (x, y) = (otworz(&a), otworz(&b));
+        skasuj(&a);
+        skasuj(&b);
+        usun_zalegle();
+        assert!(a.exists() && b.exists());
+        drop((x, y));
+        // „b” to już nowy plik innego zadania
+        zapomnij(&b);
+        usun_zalegle();
+        assert!(!a.exists() && b.exists());
+        // nieistniejący dysk zostaje na liście, a brakujący folder na istniejącym nie
+        let brak = ('D'..='Z').map(|c| PathBuf::from(format!("{c}:\\"))).find(|p| std::fs::metadata(p).is_err()).unwrap().join("x.tmp");
+        skasuj(&brak);
+        skasuj(&f.join("nie ma/x.tmp"));
+        usun_zalegle();
+        assert_eq!(*zalegle(), [brak.clone()]);
+        zapomnij(&brak);
+        std::fs::remove_dir_all(&f).unwrap();
+    }
+
+    #[test]
+    fn sprzatanie_w_podfolderach() {
+        let f = std::env::temp_dir().join(format!("szw_glebiej_{}", std::process::id()));
+        std::fs::create_dir_all(f.join("a/b")).unwrap();
+        let obcy = std::process::id() ^ 1;
+        let (nasz, cudzy) = (f.join(format!("a/b/.szw_{obcy:x}_1.tmp")), f.join("a/b/.szw_1_1.tmp"));
+        std::fs::write(&nasz, "x").unwrap();
+        std::fs::write(&cudzy, "x").unwrap();
+        Wznowienie { pidy: vec![obcy, std::process::id()] }.sprzatnij_glebiej(&f);
+        assert!(!nasz.exists() && cudzy.exists());
+        std::fs::remove_dir_all(&f).unwrap();
     }
 }

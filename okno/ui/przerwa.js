@@ -15,6 +15,11 @@ export const trwaPrzerwa = () => !!przerwa;
 /** Ile sekund do wyłączenia komputera; null = nie odlicza. */
 export const odliczanie = () => (plan?.co === "wylacz" && !plan.wylaczam ? plan.zostalo : null);
 export const wylaczenieWPlanie = () => plan?.co === "wylacz";
+/** Co przepadnie razem z oknem: godzina, o której praca sama się przerwie albo ruszy. "" = nic. */
+export const godzinaWPlanie = () => (plan?.co === "przerwa" ? `Zamknięcie okna odwołuje przerwę zaplanowaną ${kiedy(plan.o)}.` : przerwa?.wznow_o ? `Praca miała ruszyć ${kiedy(przerwa.wznow_o)}, ale sama ruszy tylko przy otwartym programie. Postęp zadań zostaje na dysku.` : "");
+/** Komputer się właśnie wyłącza, więc silnik zniknął nie przez awarię. */
+export const zamykaSie = () => przerwa?.powod === "windows" || przerwa?.powod === "wylaczenie" || !!plan?.wylaczam;
+const NIE_ZAMYKAJ = " Nie zamykaj do tego czasu okna programu.";
 
 /** Plan, który odpowiada włącznikowi nad zadaniami. */
 const poZadaniach = () => plan?.co === "wylacz" && !plan.o;
@@ -42,12 +47,12 @@ function tresc() {
   if (przerwa) {
     if (przerwa.powod === "windows") return ["", "Windows się zamyka. Zapisuję postęp zadań."];
     const co = zapisuje() ? "Zatrzymuję zadania i zapisuję postęp…" : odPoczatku() ? "Praca przerwana. Pakowanie do ZIP, 7z i TAR, sprawdzanie i naprawa zaczną się od początku, reszta ma zapisany postęp." : "Praca przerwana, postęp jest zapisany.";
-    const dalej = przerwa.wznow_o ? ` Wznowię ją ${kiedy(przerwa.wznow_o)}.` : " Możesz zamknąć program albo wyłączyć komputer.";
+    const dalej = przerwa.wznow_o ? ` Wznowię ją ${kiedy(przerwa.wznow_o)}.${NIE_ZAMYKAJ}` : zapisuje() ? "" : " Możesz zamknąć program albo wyłączyć komputer.";
     return ["", co + dalej, przycisk("Wznów pracę", () => wyslij({ cmd: "wznow_wszystko" }), "maly glowny")];
   }
   if (!plan) return null;
-  if (plan.co === "wylacz") return ["", plan.o ? `${duza(kiedy(plan.o))} zapiszę postęp zadań i wyłączę komputer.` : "Gdy skończą się zadania, wyłączę komputer. Nie zamykaj do tego czasu okna programu.", odwolaj("Odwołaj")];
-  return ["", `${duza(kiedy(plan.o))} przerwę pracę${plan.wznow_o ? ` i wznowię ją ${kiedy(plan.wznow_o)}` : ""}.`, odwolaj("Odwołaj")];
+  if (plan.co === "wylacz") return ["", plan.o ? `${duza(kiedy(plan.o))} zapiszę postęp zadań i wyłączę komputer.` : "Gdy skończą się zadania, wyłączę komputer." + NIE_ZAMYKAJ, odwolaj("Odwołaj")];
+  return ["", `${duza(kiedy(plan.o))} przerwę pracę${plan.wznow_o ? ` i wznowię ją ${kiedy(plan.wznow_o)}` : ""}.${NIE_ZAMYKAJ}`, odwolaj("Odwołaj")];
 }
 export function rysuj() {
   const p = $("przerwa"), t = tresc();
@@ -109,7 +114,7 @@ export function oknoPrzerwy() {
     const pora = w.o_czasie ? `${duza(kiedy(w.o_czasie))} zadania` : u.kiedy === "teraz" ? "Zadania" : "";
     opis.textContent = w.blad ? "" : wyl
       ? `${pora ? `${pora} zatrzymają się, a ich postęp zostanie zapisany. ` : "Komputer wyłączy się, gdy wszystkie zadania się skończą. "}Przed wyłączeniem zobaczysz odliczanie i możesz je odwołać. Przerwane zadania ruszą dalej po zalogowaniu do Windows. Do tego czasu nie zamykaj okna programu, bo to odwoła wyłączenie.`
-      : `${pora} zatrzymają się z zapisanym postępem i ruszą dalej ${w.wznow_o ? kiedy(w.wznow_o) : "po kliknięciu „Wznów pracę” albo po ponownym uruchomieniu programu"}.`;
+      : `${pora} zatrzymają się z zapisanym postępem i ruszą dalej ${w.wznow_o ? kiedy(w.wznow_o) : "po kliknięciu „Wznów pracę” albo po ponownym uruchomieniu programu"}.${w.wznow_o || w.o_czasie ? NIE_ZAMYKAJ : ""}`;
   }
   async function wykonaj() {
     const w = czytaj();

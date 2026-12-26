@@ -20,7 +20,7 @@ use std::fs::File;
 use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 
-pub use awarie::{brak_miejsca, dysk_zniknal, kod_windows, przerywa, skasuj, ta_sama_tresc, usun_zalegle, Wznowienie};
+pub use awarie::{brak_miejsca, dysk_zniknal, kod_windows, przerywa, skasuj, ta_sama_tresc, usun_zalegle, zapomnij, Wznowienie};
 pub use sciezki::bezpieczna_sciezka;
 
 pub type Wynik<T> = Result<T, String>;

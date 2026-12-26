@@ -9,6 +9,7 @@ SZW = ARG.pop(0) if ARG and ARG[0].lower().endswith('.exe') else str(Path(__file
 SIEDEM = os.environ.get('SZW_7ZIP') or r'C:\Program Files\7-Zip\7z.exe'
 BAZA = Path(tempfile.gettempdir()) / 'szw_testy/cli' / str(os.getpid())
 UKRYTE = 0x08000000
+os.environ.setdefault('SZW_BEZ_USTEPOWANIA', '1')  # inne programy na komputerze nie mogą zamieniać testów w czekanie
 os.environ['SZW_DANE'] = str(BAZA / 'dane_uzytkownika')  # klucz tego komputera nie trafia do prawdziwego profilu
 
 
@@ -100,6 +101,53 @@ def test_obieg_i_wybor(f):
     szw('bzdura', ok=False)
     szw('spakuj', f / 'b.szw', d, '--poziom', '13', ok=False)
     assert not (f / 'b.szw').exists()
+
+
+
+def test_turbo_i_duze_pliki(f):
+    d = f / 'dane'
+    d.mkdir()
+    r = random.Random(4)
+    M = 1 << 20
+    blok = r.randbytes(3 * M)
+    # granice porcji odczytu (16 MB) i powtórki po obu ich stronach; pliki do 64 MB idą inną drogą
+    (d / 'duzy.bin').write_bytes((blok + b'abc' * 700_000 + r.randbytes(5 * M + 7)) * 8 + blok)
+    (d / 'rowno.bin').write_bytes(b'0123456789abcdef' * (5 * M))
+    (d / 'maly.txt').write_text('mały plik ' * 5000, encoding='utf-8')
+    wzor = odcisk(d)
+    for nazwa, opcje in (('t', ['--turbo']), ('b', ['--poziom', '0', '--bez-duplikatow', '--bez-testu']), ('p', ['--poziom', '1'])):
+        w = js('spakuj', f / f'{nazwa}.szw', d, *opcje)['wynik']
+        assert w['duplikaty'] == 0 if nazwa != 'p' else w['duplikaty'] > 20 * M, w
+        szw('rozpakuj', f / f'{nazwa}.szw', f / nazwa)
+        assert odcisk(f / nazwa / 'dane') == wzor, nazwa
+        shutil.rmtree(f / nazwa)
+    s = Serwer()
+    w = s.zrob('q', 'prognoza', wejscie=[str(d)], naprawa=0, turbo=True, test_po=False)['wynik']['poziomy'][1]
+    po = (f / 't.szw').stat().st_size
+    assert w['rozmiar_min'] * .9 <= po <= w['rozmiar_max'] * 1.1, (w, po)
+    assert s.zamknij() == 0
+
+
+def test_prognoza_ciezszych_poziomow(f):
+    """Dane bardzo różnej ściśliwości z odległymi powtórkami: cięższy poziom nie może obiecywać gorszego wyniku niż szybki."""
+    d = f / 'dane'
+    d.mkdir()
+    r = random.Random(9)
+    M = 1 << 20
+    baza = r.randbytes(20 * M)
+    for i in range(12):
+        (d / f'kopia{i:02}.dat').write_bytes(baza[i * M // 2:] + bytes([i]) * M)
+        (d / f'log{i:02}.txt').write_text(f'wiersz {i} zdarzenie\n' * 200_000, encoding='utf-8')
+        (d / f'szum{i:02}.dat').write_bytes(r.randbytes((i % 3) * M + 5))
+    s = Serwer()
+    s.slij({'cmd': 'prognoza', 'id': 'q', 'wejscie': [str(d)], 'naprawa': 3})
+    w = s.koniec('q')['wynik']
+    p = w['poziomy']
+    for x in p[4:]:
+        assert x['rozmiar_max'] <= p[3]['rozmiar_max'] * 1.03 and x['rozmiar_max'] <= w['bajty'] * 1.05, (x, p[3])
+    kroki = [x for x in s.wsz if x['typ'] == 'prognoza']
+    assert kroki and all(x['id'] == 'q' and x['zrobione'] <= max(x['wszystko'], 0) or x['etap'] == 'Szukam plików' for x in kroki), kroki
+    assert s.zamknij() == 0
 
 
 def test_wynik_ostatni(f):
@@ -490,7 +538,8 @@ def test_harmonogram_windows(f):
 
     def czekaj(ile, t):
         kon = time.time() + t
-        while time.time() < kon:
+        # zadanie z Harmonogramu ma priorytet w tle: na zajętym komputerze już ruszyło, tylko liczy dłużej
+        while time.time() < kon or (time.time() < kon + 400 and b'Running' in sch('/Query', '/TN', zad, '/V', '/FO', 'LIST').stdout):
             x = h('harmonogram_lista')['wpisy'][0]
             if len(x['historia']) >= ile:
                 return x['historia'][-1]

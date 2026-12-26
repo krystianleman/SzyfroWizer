@@ -163,11 +163,14 @@ function baner(tekst, dzialanie) {
   b.replaceChildren(...(tekst ? [el("span", {}, tekst), ...(dzialanie ? [dzialanie] : []), przycisk("Zamknij", () => baner(""), "maly")] : []));
 }
 Silnik.on("stop", async (m) => {
+  // czytane od razu: przerwa.js zaraz wyzeruje ten stan
+  const zamyka = Przerwa.zamykaSie();
   const n = Zad.osieroc();
   Zad.widocznosc(widac);
   const powod = m.szczegoly ? " Szczegóły: " + m.szczegoly.split("\n").pop().slice(0, 300) : "";
   const recznie = przycisk("Uruchom ponownie", () => { baner(""); Silnik.uruchom().catch((e) => baner(String(e), recznie)); }, "maly");
   if (m.nieRuszyl) return baner(m.szczegoly, recznie);
+  if (zamyka) return baner("Silnik zatrzymał się, bo komputer się wyłącza. Postęp zadań jest zapisany.", recznie);
   if (m.samoczynnie) {
     try {
       await Silnik.uruchom();
@@ -185,13 +188,16 @@ Silnik.on("blad", (m) => dymek(String(m.blad || "Silnik nie zrozumiał polecenia
 
 sluchaj("zamykanie", async () => {
   const n = Przerwa.zapisana() || !Silnik.dziala ? 0 : Zad.trwa().length;
-  const wyl = Przerwa.wylaczenieWPlanie();
-  if (!n && !wyl) return wywolaj("zamknij");
+  const wyl = Przerwa.wylaczenieWPlanie(), godzina = Zad.trwa().length ? Przerwa.godzinaWPlanie() : "";
+  if (!n && !wyl && !godzina) return wywolaj("zamknij");
+  if (!n && !wyl) return (await zapytajO("Zamknąć program przed czasem?", godzina, [["Zamknij program", true], ["Wróć", null, "glowny"]])) && wywolaj("zamknij");
   if (!n) return (await zapytajO("Komputer się nie wyłączy", "Zamknięcie okna odwołuje zaplanowane wyłączenie komputera.", [["Zamknij program", true], ["Wróć", null, "glowny"]])) && wywolaj("zamknij");
   // zadania bez hasła silnik już oddał, więc w tle nikt ich nie dokończy
   const h = Zad.trwa().filter((z) => z.haslo).length;
   const bezHasla = h ? ` ${odmiana(h, "zadanie czeka na hasło i nie zostanie wykonane", "zadania czekają na hasło i nie zostaną wykonane", "zadań czeka na hasło i nie zostanie wykonanych")}.` : "";
-  const co = await zapytajO("Zadania jeszcze trwają", `${odmiana(n, "zadanie nie jest skończone", "zadania nie są skończone", "zadań nie jest skończonych")}. Po zamknięciu okna silnik może dokończyć je w tle, bez okna z postępem. Wstrzymane zadania zostaną wznowione. Możesz też przerwać pracę: program zapisze postęp i wróci do niej przy następnym uruchomieniu.${bezHasla}${wyl ? " Zamknięcie okna odwołuje zaplanowane wyłączenie komputera." : ""}`,
+  const stoi = Zad.niedokonczone().length - Zad.trwa().length;
+  const zPrzerwanymi = stoi ? ` „Anuluj zadania” obejmie też ${odmiana(stoi, "przerwane zadanie", "przerwane zadania", "przerwanych zadań")} z zapisanym postępem.` : "";
+  const co = await zapytajO("Zadania jeszcze trwają", `${odmiana(n, "zadanie nie jest skończone", "zadania nie są skończone", "zadań nie jest skończonych")}. Po zamknięciu okna silnik może dokończyć je w tle, bez okna z postępem. Wstrzymane zadania zostaną wznowione. Możesz też przerwać pracę: program zapisze postęp i wróci do niej przy następnym uruchomieniu.${bezHasla}${zPrzerwanymi}${wyl ? " Zamknięcie okna odwołuje zaplanowane wyłączenie komputera." : godzina ? " " + godzina : ""}`,
     [["Wróć", null], ["Anuluj zadania i zamknij", "anuluj"], ["Przerwij, wznów później", "przerwij"], ["Dokończ w tle", "tlo", "glowny"]], "szersze");
   if (!co) return;
   if (co === "przerwij") {
@@ -247,7 +253,7 @@ pasekZadan(przypomnij("zadania", true));
 Przerwa.start({ zapisuje: Zad.liczone, odPoczatku: Zad.odPoczatku, poZmianie: Zad.ile });
 await Zad.start({
   // w przerwie postęp jest na dysku, a planowanego wyłączenia zamknięte okno by nie dopilnowało
-  pilnuj: (n, przycisk) => (przycisk ? !Przerwa.trwaPrzerwa() && n : (Przerwa.zapisana() || !Silnik.dziala ? 0 : n) + Przerwa.wylaczenieWPlanie()),
+  pilnuj: (n, przycisk) => (przycisk ? !Przerwa.trwaPrzerwa() && n : (Przerwa.zapisana() || !Silnik.dziala ? 0 : n) + (Przerwa.wylaczenieWPlanie() || !!Zad.trwa().length && !!Przerwa.godzinaWPlanie())),
   naKoniec: (z, m) => {
     if (!widac) Widzet.zakonczone(z, m);
     const w = m.wynik || {};

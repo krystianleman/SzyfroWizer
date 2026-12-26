@@ -141,7 +141,7 @@ export function zbudujDrzewo(wpisy) {
     } else {
       plikowRazem++;
       bajtowRazem += w.r || 0;
-      rodzic.set(n, { n, f: false, r: w.r, s: w.s, t: w.t, z: w.z, pelna, org: w.n });
+      rodzic.set(n, { n, f: false, r: w.r, s: w.s, t: w.t, z: w.z, k: w.k, pelna, org: w.n });
     }
   }
   return { drzewo, plikowRazem, bajtowRazem };
@@ -149,26 +149,31 @@ export function zbudujDrzewo(wpisy) {
 
 // ---------- sortowanie, filtr, zaznaczenie ----------
 
+// `k`: miejsce nazwy policzone w Ruście. Mają je wszystkie pliki; foldery w archiwum mogą istnieć tylko w ścieżkach, wtedy porównuję nazwy
+const poNazwie = (a, b) => (a.k !== undefined && b.k !== undefined && a.f === b.f ? a.k - b.k : por.compare(a.n, b.n));
+let kolejnoscTypow = new Map();
+
 function porownaj(a, b) {
   if (a.f !== b.f) return a.f ? -1 : 1;
   const k = sort.malejaco ? -1 : 1;
-  if (sort.pole === "typ") { const c = por.compare(typ(a), typ(b)); if (c) return c * k; }
+  if (sort.pole === "typ") { const c = kolejnoscTypow.get(typ(a)) - kolejnoscTypow.get(typ(b)); if (c) return c * k; }
   else if (sort.pole !== "n") { const c = (a[sort.pole] || 0) - (b[sort.pole] || 0); if (c) return c * k; }
-  return por.compare(a.n, b.n) * (sort.pole === "n" ? k : 1);
+  return poNazwie(a, b) * (sort.pole === "n" ? k : 1);
 }
 
 function przelicz({ wybierz = null, przewin = null } = {}) {
-  const fraza = poleSzukaj.value.trim().toLocaleLowerCase("pl");
+  const fraza = poleSzukaj.value.trim().toLowerCase();
   let zrodlo = wyniki || wszystkie;
   if (fraza && !wyniki) {
     if (miejsce.typ === "arch") {
       // w archiwum spis jest już w pamięci, więc szukam od razu wszędzie poniżej
       zrodlo = [];
-      const zbierz = (f) => { for (const w of archiwum.drzewo.get(f)?.values() || []) { if (w.n.toLocaleLowerCase("pl").includes(fraza)) zrodlo.push(w); if (w.f) zbierz(w.pelna); } };
+      const zbierz = (f) => { for (const w of archiwum.drzewo.get(f)?.values() || []) { if (w.n.toLowerCase().includes(fraza)) zrodlo.push(w); if (w.f) zbierz(w.pelna); } };
       zbierz(miejsce.wewn);
-    } else zrodlo = wszystkie.filter((w) => (w.n + (w.dysk?.nazwa || "")).toLocaleLowerCase("pl").includes(fraza));
+    } else zrodlo = wszystkie.filter((w) => (w.n + (w.dysk?.nazwa || "")).toLowerCase().includes(fraza));
   }
   widoczne = zrodlo === wszystkie ? wszystkie.slice() : zrodlo;
+  if (sort.pole === "typ") kolejnoscTypow = new Map([...new Set(widoczne.map(typ))].sort(por.compare).map((t, i) => [t, i]));
   widoczne.sort(porownaj);
   const stare = wybierz ? new Set(wybierz) : null;
   zaznaczone = new Set();
@@ -547,11 +552,11 @@ lista.addEventListener("keydown", (e) => {
     // pisanie skacze do pliku o tej nazwie
     pisane = Date.now() - pisaneO > 900 ? e.key : pisane + e.key;
     pisaneO = Date.now();
-    const f = pisane.toLocaleLowerCase("pl");
+    const f = pisane.toLowerCase();
     const od = pisane.length === 1 ? kursor + 1 : Math.max(kursor, 0);
     for (let k = 0; k < widoczne.length; k++) {
       const i = (od + k) % widoczne.length;
-      if (widoczne[i].n.toLocaleLowerCase("pl").startsWith(f)) { zaznacz(i); break; }
+      if (widoczne[i].n.toLowerCase().startsWith(f)) { zaznacz(i); break; }
     }
   } else return;
   e.preventDefault();
@@ -629,7 +634,7 @@ async function rozwin(li, na) {
   ul = el("ul", { role: "group" });
   li.append(ul);
   try {
-    const w = (await wywolaj("folder", { sciezka: li._cel.sciezka, tylkoFoldery: true })).sort((a, b) => por.compare(a.n, b.n));
+    const w = (await wywolaj("folder", { sciezka: li._cel.sciezka, tylkoFoldery: true })).sort(poNazwie);
     if (!w.length) { li.classList.add("lisc"); li.removeAttribute("aria-expanded"); ul.remove(); return; }
     ul.append(...w.slice(0, 1500).map((f) => wezel(f.n, "folder", { typ: "dysk", sciezka: polacz(li._cel.sciezka, f.n) })));
     zaznaczWDrzewie();

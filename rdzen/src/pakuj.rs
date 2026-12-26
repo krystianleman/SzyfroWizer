@@ -29,6 +29,8 @@ pub struct Opcje {
     pub duplikaty: bool,
     pub wnetrze: bool,
     pub filtry: bool,
+    /// ekstremalnie szybko: poziom 1 bez szukania powtórek i bez wnętrza plików
+    pub turbo: bool,
     /// procent danych naprawczych, 0 = brak
     pub naprawa: u8,
     pub krypto: Option<(Krypto, Klucze)>,
@@ -62,7 +64,7 @@ pub fn wolny_cel(cel: &Path, byl: Option<StanCelu>) -> PathBuf {
 }
 impl Default for Opcje {
     fn default() -> Self {
-        Opcje { poziom: 6, duplikaty: true, wnetrze: true, filtry: true, naprawa: 3, krypto: None, ukryj_nazwy: true, slownik_mb: 0, watki: 0, test_po: true, czesci_mb: 0, dziennik: None, tmp: None, cel_byl: None }
+        Opcje { poziom: 6, duplikaty: true, wnetrze: true, filtry: true, turbo: false, naprawa: 3, krypto: None, ukryj_nazwy: true, slownik_mb: 0, watki: 0, test_po: true, czesci_mb: 0, dziennik: None, tmp: None, cel_byl: None }
     }
 }
 
@@ -95,6 +97,11 @@ pub struct Wejscie {
 
 /// Lista plików do spakowania. Dowiązania są pomijane (i wymienione), żeby nie wyjść poza wskazany folder.
 pub fn zbierz(wejscie: &[PathBuf], bez: &[PathBuf]) -> Wynik<(Vec<Wejscie>, Vec<String>)> {
+    zbierz_z(wejscie, bez, None)
+}
+/// `pr`: spis tylko do prognozy. Pokazuje postęp, daje się przerwać i bierze rozmiary ze spisu folderu bez otwierania plików
+/// (Windows potrafi je tam odświeżyć z opóźnieniem, więc do pakowania i usuwania źródeł się nie nadają).
+pub(crate) fn zbierz_z(wejscie: &[PathBuf], bez: &[PathBuf], pr: Option<&Praca>) -> Wynik<(Vec<Wejscie>, Vec<String>)> {
     use std::os::windows::fs::MetadataExt;
     let (mut w, mut pom, mut korzenie) = (vec![], vec![], HashSet::new());
     let bez: HashSet<String> = bez.iter().map(|p| p.to_string_lossy().to_lowercase()).collect();
@@ -108,12 +115,16 @@ pub fn zbierz(wejscie: &[PathBuf], bez: &[PathBuf]) -> Wynik<(Vec<Wejscie>, Vec<
             i += 1;
         }
         std::fs::symlink_metadata(&p).map_err(|e| io("nie mogę odczytać", &p, e))?;
-        let mut stos = vec![(p, nazwa)];
-        while let Some((p, nazwa)) = stos.pop() {
+        let mut stos = vec![(p, nazwa, None)];
+        while let Some((p, nazwa, znane)) = stos.pop() {
+            if let Some(pr) = pr {
+                pr.dalej()?;
+                pr.postep.dodaj(1);
+            }
             if bez.contains(&p.to_string_lossy().to_lowercase()) {
                 continue;
             }
-            let m = match std::fs::symlink_metadata(&p) {
+            let m = match znane.map_or_else(|| std::fs::symlink_metadata(&p), Ok) {
                 Ok(m) => m,
                 Err(e) if !crate::dysk::dostepny(&p) => return Err(crate::dysk::oznacz(io("nie mogę odczytać", &p, e), &[p])),
                 Err(e) => {
@@ -138,7 +149,8 @@ pub fn zbierz(wejscie: &[PathBuf], bez: &[PathBuf]) -> Wynik<(Vec<Wejscie>, Vec<
                                 }
                             };
                             let n = e.file_name().to_string_lossy().into_owned();
-                            stos.push((e.path(), if nazwa.is_empty() { n } else { format!("{nazwa}/{n}") }));
+                            let m = pr.and_then(|_| e.metadata().ok());
+                            stos.push((e.path(), if nazwa.is_empty() { n } else { format!("{nazwa}/{n}") }, m));
                         }
                     }
                     Err(e) if !crate::dysk::dostepny(&p) => return Err(crate::dysk::oznacz(io("nie mogę odczytać", &p, e), &[p])),
@@ -200,6 +212,7 @@ pub fn przenies_do_celu(tmp: &Path, cel: &Path, dz: Option<(&wznow::Zapis, u64)>
     let (czyt, pisz) = (|e| io("błąd odczytu", tmp, e), |e| io("błąd zapisu", &k, e));
     let mut z = File::open(tmp).map_err(czyt)?;
     let razem = z.metadata().map_err(czyt)?.len();
+    obce::zapomnij(&k);
     let mut c = File::options().create(true).truncate(false).write(true).open(&k).map_err(|e| io("nie mogę utworzyć", &k, e))?;
     let mut poz = dz.map_or(0, |d| d.1).min(c.metadata().map_err(pisz)?.len()).min(razem);
     c.set_len(poz).and_then(|_| c.seek(SeekFrom::End(0))).map_err(pisz)?;
@@ -360,6 +373,9 @@ pub fn dobierz(poziom: u8, slownik_mb: usize, razem: u64, watki: usize) -> Ustaw
 pub fn pakuj(wejscie: &[PathBuf], cel: &Path, mut op: Opcje, pr: &Praca) -> Wynik<Podsumowanie> {
     let t0 = Instant::now();
     let cel = std::path::absolute(cel).map_err(|e| io("nieprawidłowa ścieżka", cel, e))?;
+    if op.turbo {
+        (op.poziom, op.duplikaty, op.wnetrze) = (1, false, false);
+    }
     let dz = op.dziennik.take();
     let wznawialne = dz.is_some();
     let tmp = dz.as_ref().map_or_else(|| op.tmp.take().unwrap_or_else(|| tymczasowy(&cel)), |d| d.tmp.clone());
@@ -428,8 +444,14 @@ fn pakuj_do(wejscie: &[PathBuf], cel: &Path, tmp: &Path, mut op: Opcje, dz: Opti
     }
     ustaw_kolejnosc(&mut pliki);
     if stary.is_none() && chron.is_some() {
-        // zadanie zabite, zanim powstał dziennik
-        wznow::usun(tmp);
+        // zadanie zabite, zanim powstał dziennik. Plik, którego nie da się teraz usunąć, zatrzymuje zadanie: odłożone na później
+        // usunięcie trafiłoby w nowe archiwum
+        for p in [tmp.to_path_buf(), wznow::sciezka(tmp)] {
+            match std::fs::remove_file(&p) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(io("nie mogę usunąć", &p, e)),
+                _ => {}
+            }
+        }
     }
     zapisz_archiwum(tmp, &pliki, pominiete, op, chron, stary.map(|o| *o), pr, cel)
 }
@@ -448,7 +470,7 @@ fn zapisz_archiwum(tmp: &Path, pliki: &[Wejscie], mut pominiete: Vec<String>, mu
     }
     let gotowe: u64 = spis.iter().map(|p| p.rozm).sum();
     let watki = if op.watki > 0 { op.watki.min(64) } else { pr.reg.watki() };
-    let u = dobierz(op.poziom, op.slownik_mb, razem - gotowe, watki);
+    let u = dobierz(op.poziom, op.slownik_mb, razem - gotowe, watki).turbo(op.turbo);
     if let Some(o) = &mut stary {
         // archiwum zaczęte z tymi kluczami musi się nimi skończyć
         op.krypto = o.krypto.take();
@@ -472,6 +494,7 @@ fn zapisz_archiwum(tmp: &Path, pliki: &[Wejscie], mut pominiete: Vec<String>, mu
     if stary.as_ref().is_some_and(|o| o.start != start) {
         return blad(ZLY_POSTEP);
     }
+    obce::zapomnij(tmp);
     let plik = File::options().read(true).write(true).create_new(stary.is_none()).open(tmp).map_err(|e| io("nie mogę utworzyć", tmp, e))?;
     let mut limit = 0;
     let zap = match (&stary, chron) {
@@ -819,39 +842,74 @@ fn duzy(p: &Wejscie, sk: &mut Skladacz, spis: &mut Vec<Plik>, pom: &mut Vec<Stri
     pr.postep.plik(&p.nazwa);
     sk.klasa(klasa(&p.nazwa))?;
     let mut wpis = Plik { nazwa: p.nazwa.clone(), czas: p.czas, atrybuty: p.atrybuty, ..Default::default() };
-    let mut h = blake3::Hasher::new();
-    let (mut b, mut pelne) = (vec![0u8; 16 * MB], 0);
-    loop {
-        pr.dalej()?;
-        let n = {
-            let _g = glowica.map(Glowica::zajmij);
-            pr.postep.mierz(&pr.postep.czas_dysku, || f.read(&mut b[pelne..])).map_err(|e| io("błąd odczytu", &p.sciezka, e))?
-        };
-        h.update(&b[pelne..pelne + n]);
-        wpis.rozm += n as u64;
-        pelne += n;
-        if n > 0 && pelne < b.len() {
-            continue;
-        }
-        let mut poz = 0;
-        for (dl, s) in fragmenty_ze_skrotem(&b[..pelne], dup, sk.dz.is_some()) {
-            // ostatni fragment mógł zostać ucięty końcem bufora: wraca do następnej porcji
-            if n > 0 && poz + dl == pelne {
+    // osobny wątek czyta z wyprzedzeniem i liczy skrót pliku; zostawia z przodu miejsce na resztę poprzedniej porcji
+    const PRZOD: usize = CDC.2;
+    let (tx, rx) = mpsc::sync_channel::<Wynik<(Vec<u8>, usize)>>(1);
+    let (wolne_tx, wolne) = mpsc::channel::<Vec<u8>>();
+    wpis.skrot = std::thread::scope(|s| {
+        let czytnik = s.spawn(move || {
+            let mut h = blake3::Hasher::new();
+            let mut buforow = 0;
+            loop {
+                let nowy = if buforow < 3 { None } else { wolne.recv().ok() };
+                buforow += 1;
+                let mut b = nowy.unwrap_or_else(|| vec![0u8; PRZOD + 16 * MB]);
+                let mut n = 0;
+                while PRZOD + n < b.len() && !pr.st.anulowane() {
+                    let _g = glowica.map(Glowica::zajmij);
+                    match pr.postep.mierz(&pr.postep.czas_dysku, || f.read(&mut b[PRZOD + n..])) {
+                        Ok(0) => break,
+                        Ok(k) => n += k,
+                        Err(e) => {
+                            let _ = tx.send(Err(io("błąd odczytu", &p.sciezka, e)));
+                            return String::new();
+                        }
+                    }
+                }
+                h.update(&b[PRZOD..PRZOD + n]);
+                // niepełna porcja = koniec pliku; po błędzie albo anulowaniu nikt już nie odbiera
+                let ostatnia = PRZOD + n < b.len();
+                if tx.send(Ok((b, n))).is_err() || ostatnia {
+                    return h.finalize().to_hex().to_string();
+                }
+            }
+        });
+        let odbior = rx; // znika przy każdym wyjściu, a to kończy czytnik
+        let wolne_tx = wolne_tx;
+        let mut reszta: Vec<u8> = vec![];
+        loop {
+            pr.dalej()?;
+            let Ok(porcja) = odbior.recv() else { return blad("wewnętrzny błąd odczytu") };
+            let (mut b, n) = porcja?;
+            let ostatnia = PRZOD + n < b.len();
+            if ostatnia {
+                pr.dalej()?; // anulowany odczyt też jest niepełny
+            }
+            wpis.rozm += n as u64;
+            let od = PRZOD - reszta.len();
+            b[od..PRZOD].copy_from_slice(&reszta);
+            let d = &b[od..PRZOD + n];
+            let mut poz = 0;
+            for (dl, s) in fragmenty_ze_skrotem(d, dup, sk.dz.is_some()) {
+                // ostatni fragment mógł zostać ucięty końcem porcji: wraca do następnej
+                if !ostatnia && poz + dl == d.len() {
+                    break;
+                }
+                let byly = sk.oszczedzone();
+                sk.dodaj(&d[poz..poz + dl], s, &mut wpis.zakresy)?;
+                pr.postep.dodaj(sk.oszczedzone() - byly);
+                pr.postep.zapisane.fetch_add(sk.oszczedzone() - byly, Relaxed);
+                poz += dl;
+            }
+            reszta.clear();
+            reszta.extend_from_slice(&d[poz..]);
+            if ostatnia {
                 break;
             }
-            let byly = sk.oszczedzone();
-            sk.dodaj(&b[poz..poz + dl], s, &mut wpis.zakresy)?;
-            pr.postep.dodaj(sk.oszczedzone() - byly);
-            pr.postep.zapisane.fetch_add(sk.oszczedzone() - byly, Relaxed);
-            poz += dl;
+            let _ = wolne_tx.send(b);
         }
-        b.copy_within(poz..pelne, 0);
-        pelne -= poz;
-        if n == 0 {
-            break;
-        }
-    }
-    wpis.skrot = h.finalize().to_hex().to_string();
+        Ok(czytnik.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
+    })?;
     if let Some(d) = sk.dz {
         d.plik(p, &wpis);
     }

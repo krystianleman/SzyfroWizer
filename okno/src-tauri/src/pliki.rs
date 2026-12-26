@@ -25,6 +25,14 @@ pub struct Wpis {
     pub f: bool,
     /// ukryty
     pub u: bool,
+    /// miejsce na liście ułożonej po nazwie
+    pub k: u32,
+}
+
+fn uloz(mut w: Vec<Wpis>) -> Vec<Wpis> {
+    let k = nazwy::kolejnosc(&w.iter().map(|x| x.n.as_str()).collect::<Vec<_>>());
+    w.iter_mut().zip(k).for_each(|(w, k)| w.k = k);
+    w
 }
 
 #[derive(Serialize)]
@@ -132,7 +140,7 @@ fn wpis(d: &std::fs::DirEntry) -> Option<(Wpis, u32)> {
     let a = m.file_attributes();
     let f = a & FILE_ATTRIBUTE_DIRECTORY != 0;
     let t = m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64);
-    Some((Wpis { n: d.file_name().to_string_lossy().into_owned(), r: if f { 0 } else { m.len() }, t, f, u: a & UKRYTY != 0 }, a))
+    Some((Wpis { n: d.file_name().to_string_lossy().into_owned(), r: if f { 0 } else { m.len() }, t, f, u: a & UKRYTY != 0, k: 0 }, a))
 }
 
 /// Zawartość folderu bez plików systemowych (ukryte + systemowe naraz).
@@ -141,12 +149,12 @@ pub fn folder(p: &Path, tylko_foldery: bool) -> Wynik<Vec<Wpis>> {
         return Err("Podaj pełną ścieżkę, na przykład D:\\Dokumenty.".into());
     }
     let rd = std::fs::read_dir(p).map_err(|e| opis_bledu(p, e))?;
-    Ok(rd
+    Ok(uloz(rd
         .flatten()
         .filter_map(|d| wpis(&d))
         .filter(|(w, a)| a & (UKRYTY | SYSTEMOWY) != (UKRYTY | SYSTEMOWY) && (w.f || !tylko_foldery))
         .map(|(w, _)| w)
-        .collect())
+        .collect()))
 }
 
 static SZUKANIE: AtomicU64 = AtomicU64::new(0);
@@ -175,7 +183,7 @@ pub fn szukaj(korzen: &Path, fraza: &str, limit: usize, czas: Duration) -> Wynik
         let Ok(rd) = std::fs::read_dir(korzen.join(&wzgl)) else { continue };
         for d in rd.flatten() {
             if SZUKANIE.load(Ordering::Relaxed) != nr || od.elapsed() > czas || wpisy.len() >= limit {
-                return Ok(Znalezione { wpisy, niepelne: true });
+                return Ok(Znalezione { wpisy: uloz(wpisy), niepelne: true });
             }
             let Some((mut w, a)) = wpis(&d) else { continue };
             let sciezka = wzgl.join(d.file_name());
@@ -190,7 +198,7 @@ pub fn szukaj(korzen: &Path, fraza: &str, limit: usize, czas: Duration) -> Wynik
             }
         }
     }
-    Ok(Znalezione { wpisy, niepelne: false })
+    Ok(Znalezione { wpisy: uloz(wpisy), niepelne: false })
 }
 
 pub fn informacje(sciezki: Vec<String>) -> Vec<Informacja> {

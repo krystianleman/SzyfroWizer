@@ -16,14 +16,15 @@ use serde_json::{json, Map, Value};
 use std::process::ExitCode;
 use std::sync::atomic::Ordering::Relaxed;
 
-pub const WERSJA: &str = "1.06";
-const POMOC: &str = "SzyfroWizer 1.06
+pub const WERSJA: &str = "1.07";
+const POMOC: &str = "SzyfroWizer 1.07
 
 szw spakuj ARCHIWUM PLIK...        --poziom 0-12 (6)  --naprawa 0-100 (3)  --format szw|zip|7z|tar|tar.gz|tar.xz|tar.zst
                                    --szyfr NAZWA  --haslo H  --plik-klucz P  --klucz P (.szwklucz lub .szwpub, można powtarzać)
                                    --bez-hasla komputer (otwiera się samo na tym komputerze) | otwarte (otworzy każdy, bez ochrony)
                                    --kdf argon2id|scrypt|pbkdf2  --sila 0-2  --nazwy-jawne  --czesci-mb N  --slownik-mb N  --watki N
                                    --bez-duplikatow  --bez-wnetrza  --bez-filtrow  --bez-testu
+                                   --turbo (ekstremalnie szybko: poziom 1 bez powtórek, wnętrza plików i danych naprawczych; szybciej jest jeszcze z --bez-testu)
                                    --tmp-folder F (plik tymczasowy na innym, szybkim dysku; gotowe archiwum jest kopiowane na miejsce)
                                    --do-kosza (po udanym teście odczytu pliki źródłowe trafiają do Kosza)
 szw rozpakuj ARCHIWUM FOLDER [NAZWA...]   --kolizja nazwa|nadpisz|pomin  --do-kosza
@@ -77,6 +78,12 @@ fn zbuduj(arg: &[String]) -> Result<(Polecenie, bool), String> {
             "bez_wnetrza" => drop(m.insert("wnetrze".into(), false.into())),
             "bez_filtrow" => drop(m.insert("filtry".into(), false.into())),
             "bez_testu" => drop(m.insert("test_po".into(), false.into())),
+            // reszta (test, dane naprawcze) też kosztuje czas, a w wierszu poleceń ma własne opcje
+            "turbo" => {
+                m.insert("turbo".into(), true.into());
+                m.entry("naprawa").or_insert(0.into());
+                m.insert("poziom".into(), 1.into());
+            }
             "wewnetrzne" => drop(m.insert(nazwa, true.into())),
             "do_kosza" => drop(m.insert("po_sukcesie".into(), "kosz".into())),
             _ => {
@@ -279,7 +286,10 @@ fn main() -> ExitCode {
             eprint!("\r{e}: {:>3}%   ", (z * 100 / w).min(100));
         }
     });
+    // planowane wyłączenie komputera w innym silniku ma poczekać na tę archiwizację
+    let pracuje = (p.cmd == "harmonogram_uruchom").then(trwale::pracuje);
     let w = wykonaj(&p, &pr, &Pamiec::wczytaj());
+    drop(pracuje);
     *koniec.lock().unwrap() = true;
     serwer::zapisz_wynik(&p, &pr, &w);
     if js {

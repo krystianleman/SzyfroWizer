@@ -28,6 +28,8 @@ pub struct Polecenie {
     pub duplikaty: bool,
     pub wnetrze: bool,
     pub filtry: bool,
+    /// ekstremalnie szybko: poziom 1 bez szukania powtórek i bez wnętrza plików
+    pub turbo: bool,
     pub naprawa: u8,
     pub szyfr: String,
     pub kdf: String,
@@ -90,7 +92,7 @@ impl Default for Polecenie {
         let s = String::new;
         Polecenie {
             cmd: s(), id: s(), wejscie: vec![], archiwum: s(), cel: s(), format: "szw".into(), poziom: 6, duplikaty: true, wnetrze: true,
-            filtry: true, naprawa: 3, szyfr: s(), kdf: "argon2id".into(), sila: 1, haslo: s(), plik_klucz: s(), klucz: s(), klucze: vec![],
+            filtry: true, turbo: false, naprawa: 3, szyfr: s(), kdf: "argon2id".into(), sila: 1, haslo: s(), plik_klucz: s(), klucz: s(), klucze: vec![],
             haslo_klucza: s(), bez_hasla: s(), ukryj_nazwy: true, slownik_mb: 0, watki: 0, ram_mb: 0, test_po: true, czesci_mb: 0, wybrane: None,
             kolizja: "nazwa".into(), wewnetrzne: false, po_sukcesie: s(), grupa: s(), grupa_ile: 0, nowe_haslo: s(), nowy_klucz: s(), nr: 0, prywatny: s(), odcisk: s(),
             ids: vec![], rozszerzenia: vec![], wlacz: true, okno_exe: s(),
@@ -265,7 +267,7 @@ impl Pamiec {
     }
     fn klucz(p: &Polecenie) -> String {
         let dysk = rdzen::dysk::wolumin(Path::new(&p.cel)).unwrap_or_default();
-        format!("{}|{}|{}|{dysk}", p.naprawa, p.szyfr, p.wnetrze)
+        format!("{}|{}|{}|{}|{dysk}", p.naprawa, p.szyfr, p.wnetrze, p.turbo)
     }
     /// Szybkość dysku, na którym powstanie `cel`. Pomiar trwa ok. sekundy, więc wynik służy przez kwadrans.
     fn dysk(&self, cel: &str) -> Option<Szybkosc> {
@@ -307,7 +309,7 @@ impl Pamiec {
     }
     fn naucz(&self, p: &Polecenie, w: &pakuj::Podsumowanie, pr: &Praca) {
         let o = self.ostatnia.lock().unwrap().take();
-        let Some((_, _, s)) = o.filter(|o| o.0 == p.wejscie && o.1 == Self::klucz(p) && p.slownik_mb == 0 && p.watki == 0) else { return };
+        let Some((_, _, s)) = o.filter(|o| o.0 == p.wejscie && o.1 == Self::klucz(p) && p.slownik_mb == 0 && p.watki == 0 && !p.turbo) else { return };
         // krótkie zadania mierzą głównie start programu, nie szybkość
         // a przerwane pauzą albo czekaniem na pamięć mierzą przerwę
         if w.sekundy < 1.0 || p.wznowione || !p.test_po || pr.st.stalo() {
@@ -371,8 +373,11 @@ fn spakuj_obcy(p: &Polecenie, tmp: Option<PathBuf>, pr: &Praca) -> Wynik<Value> 
     let tmp = tmp.unwrap_or_else(|| pakuj::tymczasowy(&cel));
     if let Some(w) = p.wznowienie() {
         pakuj::usun_robocze(&tmp, &cel);
-        w.sprzatnij(cel.parent().unwrap_or(&cel));
+        for f in [tmp.parent(), cel.parent()].into_iter().flatten() {
+            w.sprzatnij(f);
+        }
     }
+    obce::zapomnij(&tmp);
     let mut kiedy = std::time::Instant::now();
     let mut krok = |n: u64, plik: &str| {
         pr.postep.zrobione.store(n, std::sync::atomic::Ordering::Relaxed);
@@ -436,6 +441,11 @@ fn rozpakuj_dowolne(p: &Polecenie, pr: &Praca) -> Wynik<Value> {
     Ok(json!({"folder": cel, "plikow": plikow, "bajtow": bajtow, "sekundy": t.elapsed().as_secs_f64(), "pominiete": pom, "archiwum_usuniete": usuniete, "wewnetrzne": wewnetrzne, "uwaga": uwaga.or(problem)}))
 }
 
+/// Kolejność samych nazw, bez folderów, w których leżą.
+fn kolejnosc<'a>(sciezki: impl Iterator<Item = &'a str>) -> Vec<u32> {
+    nazwy::kolejnosc(&sciezki.map(|s| s.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or(s)).collect::<Vec<_>>())
+}
+
 fn lista(p: &Polecenie) -> Wynik<Value> {
     let we = Path::new(&p.archiwum);
     if to_szw(we) {
@@ -443,15 +453,17 @@ fn lista(p: &Polecenie) -> Wynik<Value> {
         let kl = if a.nag.nazwy_ukryte { a.klucze(&p.dostep()?)? } else { None };
         let (i, _) = a.indeks(kl.as_ref())?;
         let z = a.nag.krypto.is_some();
-        let wpisy: Vec<Value> = i.pliki.iter().map(|f| {
+        let k = kolejnosc(i.pliki.iter().map(|f| f.nazwa.as_str()));
+        let wpisy: Vec<Value> = i.pliki.iter().zip(k).map(|(f, k)| {
             // udział w bloku, proporcjonalnie do długości
             let s: f64 = f.zakresy.iter().map(|x| { let b = &i.bloki[x.0 as usize]; x.2 as f64 * b.spak as f64 / b.rozm.max(1) as f64 }).sum();
-            json!({"n": f.nazwa, "r": f.rozm, "s": s as u64, "t": f.czas.0, "f": f.folder, "z": z})
+            json!({"n": f.nazwa, "r": f.rozm, "s": s as u64, "t": f.czas.0, "f": f.folder, "z": z, "k": k})
         }).collect();
         return Ok(json!({"format": "szw", "wpisy": wpisy, "info": info(&a)}));
     }
     let l = obce::lista(we, p.haslo())?;
-    let wpisy: Vec<Value> = l.iter().map(|w| json!({"n": w.nazwa.trim_end_matches('/'), "r": w.rozmiar, "s": w.spakowany, "t": w.czas, "f": w.folder, "z": w.zaszyfrowany})).collect();
+    let k = kolejnosc(l.iter().map(|w| w.nazwa.as_str()));
+    let wpisy: Vec<Value> = l.iter().zip(k).map(|(w, k)| json!({"n": w.nazwa.trim_end_matches('/'), "r": w.rozmiar, "s": w.spakowany, "t": w.czas, "f": w.folder, "z": w.zaszyfrowany, "k": k})).collect();
     let z = l.iter().any(|w| w.zaszyfrowany);
     Ok(json!({"format": obce::rozpoznaj(we).map(|f| format!("{f:?}").to_lowercase()), "wpisy": wpisy, "info": {"zaszyfrowane": z, "szyfry": [], "zamki": [], "naprawa": 0, "nazwy_ukryte": false}}))
 }
@@ -554,7 +566,7 @@ fn wykonaj_z(p: &Polecenie, pr: &Praca, pam: &Pamiec) -> Wynik<Value> {
         "spakuj" | "zaszyfruj" => {
             let mut p = p.clone();
             if p.cmd == "zaszyfruj" {
-                (p.poziom, p.wnetrze) = (0, false);
+                (p.poziom, p.wnetrze, p.turbo) = (0, false, false);
                 p.format = "szw".into();
                 if p.szyfr.is_empty() {
                     p.szyfr = "xchacha20".into();
@@ -603,7 +615,7 @@ fn wykonaj_z(p: &Polecenie, pr: &Praca, pam: &Pamiec) -> Wynik<Value> {
                     Some(Ustawienie { tmp, chron: harmonogram::dpapi, stary })
                 };
                 let op = pakuj::Opcje {
-                    poziom: p.poziom, duplikaty: p.duplikaty, wnetrze: p.wnetrze, filtry: p.filtry, naprawa: p.naprawa,
+                    poziom: p.poziom, duplikaty: p.duplikaty, wnetrze: p.wnetrze, filtry: p.filtry, turbo: p.turbo, naprawa: p.naprawa,
                     // zaczęte archiwum ma już swoje klucze; pliku klucza mogłoby teraz nie być
                     krypto: if dziennik.as_ref().is_some_and(|d| d.stary.is_some()) { None } else { p.krypto()? },
                     ukryj_nazwy: p.ukryj_nazwy, slownik_mb: p.slownik_mb, watki: p.watki, test_po: p.test_po, czesci_mb: p.czesci_mb, dziennik, tmp: tmp.clone(), cel_byl: p.cel_byl,
@@ -692,7 +704,10 @@ fn wykonaj_z(p: &Polecenie, pr: &Praca, pam: &Pamiec) -> Wynik<Value> {
             // bez hasła i dla samego klucza nie ma zamiany hasła na klucz
             let z_haslem = !p.szyfr.is_empty() && p.bez_hasla.is_empty() && p.klucze.is_empty() && !p.kdf.is_empty();
             let kdf = if z_haslem { Some(Kdf::wybierz(&p.kdf, p.sila)?) } else { None };
-            let op = prognoza::Opcje { naprawa: p.naprawa, warstwy: if p.szyfr.is_empty() { vec![] } else { czytaj_kaskade(&p.szyfr)? }, kdf, wnetrze: p.wnetrze, test_po: p.test_po, slownik_mb: p.slownik_mb };
+            let op = prognoza::Opcje { naprawa: p.naprawa, warstwy: if p.szyfr.is_empty() { vec![] } else { czytaj_kaskade(&p.szyfr)? }, kdf, wnetrze: p.wnetrze && !p.turbo, test_po: p.test_po, slownik_mb: p.slownik_mb, turbo: p.turbo };
+            if !p.cel.is_empty() {
+                pr.postep.etap("Mierzę dysk", 0);
+            }
             let kor = pam.korekta.lock().unwrap().clone();
             let w = prognoza::licz(&p.wejscia(), &op, &kor, pam.dysk(&p.cel), pr)?;
             let s = w.poziomy.iter().map(|x| x.srodek).collect();

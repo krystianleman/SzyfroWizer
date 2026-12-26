@@ -92,8 +92,13 @@ pub fn zaplanuj(s: &Arc<Serwer>, p: &Polecenie) {
     if let Some(z) = zle {
         return oglos(plan.as_ref(), Some(z));
     }
-    *plan = Some(Plan { wylacz: p.co == "wylacz", o, skonczone: s.skonczone(), odliczaj: if teraz { ODLICZANIE_TERAZ } else { ODLICZANIE }, wznow_o: p.wznow_o, koniec_odliczania: None, widziane: 0, wylaczono: None });
+    let bylo = plan.replace(Plan { wylacz: p.co == "wylacz", o, skonczone: s.skonczone(), odliczaj: if teraz { ODLICZANIE_TERAZ } else { ODLICZANIE }, wznow_o: p.wznow_o, koniec_odliczania: None, widziane: 0, wylaczono: None });
     oglos(plan.as_ref(), None);
+    drop(plan);
+    // nowy plan w chwili, gdy poprzedni już zatrzymał pracę przed wyłączeniem: tamta przerwa nie ma się czym skończyć
+    if bylo.is_some_and(|b| b.wylaczono.is_some()) {
+        s.wznow_wszystko(Some(Przerwa::Wylaczenie));
+    }
 }
 
 /// Co pół sekundy: czy nadeszła pora planu albo końca przerwy.
@@ -125,7 +130,7 @@ fn takt(s: &Arc<Serwer>, sekunda: bool) {
             return oglos(Some(p), None);
         }
         // w trakcie odliczania doszło nowe zadanie: wyłączenie czeka na jego koniec
-        Some(_) if p.o.is_none() && !s.bezczynny() => {
+        Some(_) if p.o.is_none() && (!s.bezczynny() || s.inne_pracuja()) => {
             p.koniec_odliczania = None;
             return oglos(Some(p), None);
         }
@@ -144,7 +149,8 @@ fn takt(s: &Arc<Serwer>, sekunda: bool) {
                 }
                 Some(t) => unix() >= t,
                 // bez zadań nie ma na co czekać: komputer nie może się wyłączyć od samego włączenia przełącznika
-                None => s.skonczone() > p.skonczone && s.bezczynny(),
+                // silnik po zamkniętym oknie i archiwizacja z harmonogramu też muszą skończyć
+                None => s.skonczone() > p.skonczone && s.bezczynny() && !s.inne_pracuja(),
             };
             if !pora {
                 return;

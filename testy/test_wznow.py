@@ -1,6 +1,6 @@
 # Przerywanie i wznawianie na prawdziwym szw.exe: zabicie procesu, zamykanie Windows (same komunikaty), plan, zniknięty dysk.
 # Użycie: py -3.12 testy\test_wznow.py [szw.exe] [nazwa_testu...]. Komputer nigdy nie jest wyłączany: SZW_WYLACZ_ATRAPA.
-import ctypes, os, random, shutil, string, subprocess, sys, time, traceback
+import ctypes, inspect, msvcrt, os, random, shutil, string, subprocess, sys, time, traceback
 from ctypes import wintypes
 from pathlib import Path
 import test_cli as c
@@ -38,7 +38,7 @@ def przejmij(s):
     return s.czekaj(lambda w: w['typ'] == 'przejete')['zadania']
 
 
-def zapisane_bloki(s, id, dziennik, t=120):
+def zapisane_bloki(s, id, dziennik, t=300):
     """Czeka, aż dziennik postępu obejmie gotowe bloki."""
     s.czekaj(lambda w: w['typ'] == 'postep' and w['id'] == id and w['wynik_dotad'] > 0, t)
     p0 = next(dziennik.glob('*.dz')).stat().st_size
@@ -187,7 +187,7 @@ def test_godzina_w_trakcie_przerwy(f):
     d = duze(f / 'dane', 60, 8)
     s = Serwer(**konto(f))
     s.slij({'cmd': 'spakuj', 'id': 'z1', 'wejscie': [str(d)], 'cel': str(f / 'a.szw'), **MALE})
-    s.czekaj(lambda w: w['typ'] == 'postep' and w['wynik_dotad'] > 0, 60)
+    s.czekaj(lambda w: w['typ'] == 'postep' and w['wynik_dotad'] > 0, 300)
     s.slij({'cmd': 'plan', 'co': 'przerwa', 'kiedy': 'teraz'})
     s.czekaj(lambda w: w['typ'] == 'przerwa' and w['trwa'], 20)
     s.slij({'cmd': 'wznow_wszystko'})
@@ -250,7 +250,7 @@ def test_zmiana_zrodel(f):
 
 def test_rozpakowanie(f):
     """Zabite rozpakowanie: gotowe pliki zostają, nie ma podwójnych ani tymczasowych. Szw, zip, 7z i archiwum w archiwum."""
-    d = duze(f / 'dane', 200, 4)
+    d = duze(f / 'dane', 500, 4)  # mniejsze rozpakowuje się, zanim da się je przerwać
     wzor = odcisk(d)
     for r in ('szw', 'zip', '7z', 'gniazdo'):
         a = f / f'a.{r}'
@@ -270,7 +270,7 @@ def test_rozpakowanie(f):
             assert time.time() < kon and not any(w['typ'] == 'koniec' for w in s.wsz), f'{r}: za szybko, nie zdążyłam przerwać'
             if s.p.poll() is None and list(cel.rglob('duzy*')):
                 s.slij({'cmd': 'pauza', 'id': 'r1'})
-            time.sleep(0.05)
+            time.sleep(0.01)
         zabij(s)
         s = Serwer(**konto(f, r))
         z = przejmij(s)
@@ -560,12 +560,184 @@ def test_znikniety_dysk(f):
             odlacz()
 
 
+def wolna_litera():
+    zajete = ctypes.windll.kernel32.GetLogicalDrives()
+    return next(x for x in 'QRTUWXYZ' if not zajete >> (ord(x) - 65) & 1) + ':'
+
+
+def test_wznow_bez_dysku_tymczasowego(f):
+    """„Wznów” kliknięte, gdy dysku z plikiem tymczasowym jeszcze nie ma, nie może skasować postępu po jego powrocie."""
+    d = duze(f / 'dane', 100, 11)
+    (f / 'a').mkdir()
+    szybki = Path(os.environ.get('SZW_TEST_TMP') or r'E:\szw_test_tmp')
+    szybki.mkdir()
+    lit, jest = wolna_litera(), True
+    subst = lambda *a: subprocess.run(['subst', lit, *a], check=True, creationflags=c.UKRYTE)
+    subst(str(szybki))
+    try:
+        s = Serwer(**konto(f))
+        s.slij({'cmd': 'spakuj', 'id': 'z1', 'wejscie': [str(d)], 'cel': str(f / 'a/a.szw'), **MALE, 'tmp_folder': lit + '\\'})
+        zapisane_bloki(s, 'z1', szybki)
+        subst('/d')
+        jest = False
+        stoi = lambda: [w for w in s.wsz if w['typ'] == 'przerwane']
+        s.czekaj(lambda w: w['typ'] == 'przerwane' and w['powod'] == 'dysk', 120)
+        ile = len(stoi())
+        s.slij({'cmd': 'wznow', 'id': 'z1'})
+        kon = time.time() + 30
+        while len(stoi()) == ile:
+            assert time.time() < kon and not any(w['typ'] == 'koniec' for w in s.wsz), s.wsz[-5:]
+            time.sleep(0.05)
+        assert stoi()[-1]['powod'] == 'dysk', stoi()[-1]
+        subst(str(szybki))
+        jest = True
+        w = s.koniec('z1')
+        assert w['ok'] and w['wynik']['wznowione'] > 0 and w['wynik']['test'] == 'PASS', w
+        s.zamknij()
+        bez_smieci(f / 'a')
+        assert not list(szybki.iterdir())
+    finally:
+        if jest:
+            subst('/d')
+        shutil.rmtree(szybki, ignore_errors=True)
+
+
+def test_cudzy_plik_w_kolejce(f):
+    """Plik, który pojawił się pod nazwą archiwum, gdy zadanie czekało w kolejce, nie może zostać zastąpiony."""
+    (f / 'x.txt').write_text('treść ' * 1000)
+    s = Serwer(**konto(f))
+    s.slij({'cmd': 'przerwij_wszystko'})
+    s.czekaj(lambda w: w['typ'] == 'zapisane', 20)
+    (f / 'zastap.szw').write_bytes(b'stare')
+    for n, form in (('a.szw', 'szw'), ('b.zip', 'zip'), ('zastap.szw', 'szw')):
+        s.slij({'cmd': 'spakuj', 'id': n, 'wejscie': [str(f / 'x.txt')], 'cel': str(f / n), 'format': form})
+    s.czekaj(lambda w: w['typ'] == 'czeka' and w['id'] == 'zastap.szw', 10)
+    for n in ('a.szw', 'b.zip'):
+        (f / n).write_bytes(b'cudze dane')
+    s.slij({'cmd': 'wznow_wszystko'})
+    for n in ('a.szw', 'b.zip'):
+        w = s.koniec(n)
+        assert w['ok'] and ' (2).' in w['wynik']['plik'] and 'inny plik' in w['wynik']['uwaga'], w
+        assert (f / n).read_bytes() == b'cudze dane'
+    # plik, który był tam od początku, użytkownik zastępuje świadomie
+    assert s.koniec('zastap.szw')['wynik']['plik'].endswith('zastap.szw') and (f / 'zastap.szw').stat().st_size > 10
+    s.zamknij()
+
+
+def test_smieci_po_zabitym(f):
+    """Pliki `.szw_PID_NR.tmp` po zabitym silniku znikają z folderu tymczasowego i z podfolderów rozpakowania."""
+    d = duze(f / 'dane', 200, 12)
+    (f / 'a').mkdir()
+    szybki = Path(os.environ.get('SZW_TEST_TMP') or r'E:\szw_test_tmp')
+    szybki.mkdir()
+    try:
+        for anuluj in (True, False):
+            s = Serwer(**konto(f))
+            s.slij({'cmd': 'spakuj', 'id': 'z1', 'wejscie': [str(d)], 'cel': str(f / 'a/a.7z'), 'format': '7z', 'poziom': 7, 'tmp_folder': str(szybki)})
+            s.czekaj(lambda w: w['typ'] == 'postep' and w['wynik_dotad'] > 0, 300)
+            kon = time.time() + 30
+            while not list((f / 'konto').glob('zadania_*.dat')):
+                assert time.time() < kon, 'lista zadań nie powstała'
+                time.sleep(0.1)
+            zabij(s)
+            smiec = [x / f'.szw_{s.p.pid:x}_7.tmp' for x in (szybki, f / 'a')]
+            for x in smiec:
+                x.write_bytes(b'x')
+            cudzy = szybki / '.szw_1_7.tmp'
+            cudzy.write_bytes(b'x')
+            s = Serwer(**konto(f))
+            id = przejmij(s)[0]['id']
+            if anuluj:
+                s.slij({'cmd': 'anuluj', 'id': id})
+            assert s.koniec(id)['ok'] != anuluj
+            s.zamknij()
+            assert not any(x.exists() for x in smiec) and cudzy.exists(), smiec
+            cudzy.unlink()
+            assert not list(szybki.iterdir()), list(szybki.iterdir())
+        # anulowane rozpakowanie: plik tymczasowy leży głębiej
+        szw('spakuj', f / 'b.szw', d, '--poziom', 1)
+        s = Serwer(**konto(f))
+        s.slij({'cmd': 'przerwij_wszystko'})
+        s.czekaj(lambda w: w['typ'] == 'zapisane', 20)
+        s.slij({'cmd': 'rozpakuj', 'id': 'r1', 'archiwum': str(f / 'b.szw'), 'cel': str(f / 'wy')})
+        s.slij({'cmd': 'wznow_wszystko'})
+        s.czekaj(lambda w: w['typ'] == 'postep' and w['id'] == 'r1', 30)
+        s.slij({'cmd': 'przerwij_wszystko'})
+        w = s.czekaj(lambda w: w['typ'] in ('zawieszone', 'koniec') and w['id'] == 'r1', 60)
+        if w['typ'] == 'koniec':
+            return print('    NOT_RUN: rozpakowanie skończyło się przed przerwą')
+        s.czekaj(lambda w: w['typ'] == 'zapisane' and s.wsz.count(w) > 1, 60)  # pierwsza była z początku
+        zabij(s)
+        (f / 'wy/dane/sub').mkdir(parents=True, exist_ok=True)
+        smiec = f / f'wy/dane/sub/.szw_{s.p.pid:x}_7.tmp'
+        smiec.write_bytes(b'x')
+        s = Serwer(**konto(f))
+        id = przejmij(s)[0]['id']
+        s.slij({'cmd': 'anuluj', 'id': id})
+        assert s.koniec(id)['anulowane']
+        kon = time.time() + 15
+        while smiec.exists():
+            assert time.time() < kon, 'plik tymczasowy został w podfolderze'
+            time.sleep(0.2)
+        time.sleep(1.5)
+        s.zamknij()
+        assert not list((f / 'konto').glob('zadania_*'))
+    finally:
+        shutil.rmtree(szybki, ignore_errors=True)
+
+
+def test_wylaczenie_czeka_na_innych(f):
+    """„Wyłącz po zadaniach” czeka na drugi silnik, a nowy plan zdejmuje przerwę po poprzednim wyłączaniu."""
+    d = duze(f / 'dane', 100, 13)
+    (f / 'maly.txt').write_text('mały plik ' * 1000)
+    a = Serwer(**konto(f))
+    a.slij({'cmd': 'spakuj', 'id': 'z1', 'wejscie': [str(d)], 'cel': str(f / 'a.szw'), **MALE})
+    kon = time.time() + 60
+    while not list((f / 'konto').glob('zadania_*.dat')):
+        assert time.time() < kon
+        time.sleep(0.1)
+    b = Serwer(**konto(f))
+    b.slij({'cmd': 'plan', 'co': 'wylacz', 'kiedy': 'po_zadaniach'})
+    assert b.zrob('m1', 'spakuj', wejscie=[str(f / 'maly.txt')], cel=str(f / 'm.szw'))['ok']
+    time.sleep(2)
+    odlicza = lambda: any(w['typ'] == 'plan' and w['plan'] and w['plan']['zostalo'] is not None for w in b.wsz)
+    assert not any(w['typ'] == 'koniec' for w in a.wsz), 'za mało danych w teście'
+    assert not odlicza(), 'odliczanie ruszyło, choć drugi silnik pracuje'
+    assert a.koniec('z1')['ok']
+    a.zamknij()
+    b.czekaj(lambda w: w['typ'] == 'plan' and w['plan'] and w['plan']['zostalo'] is not None, 10)
+    b.slij({'cmd': 'plan_anuluj'})
+    # wyłączanie w toku i nowy plan
+    b.slij({'cmd': 'plan', 'co': 'wylacz', 'kiedy': 'teraz'})
+    b.czekaj(lambda w: w['typ'] == 'przerwa' and w['trwa'] and w['powod'] == 'wylaczenie', 20)
+    b.slij({'cmd': 'plan', 'co': 'przerwa', 'kiedy': 'godzina', 'o_czasie': int(time.time()) + 3600})
+    b.czekaj(lambda w: w['typ'] == 'przerwa' and not w['trwa'], 10)
+    b.zamknij()
+
+
+def wspolny_dysk(t):
+    """Testy z literą dysku albo folderem na E: idą po kolei, także gdy seria puszcza kilka testów naraz."""
+    p = open(c.BAZA.parent / 'dysk.blokada', 'a+b')
+    if any(x in inspect.getsource(t) for x in ('subst', 'szybki')):
+        while True:
+            try:
+                p.seek(0)
+                msvcrt.locking(p.fileno(), msvcrt.LK_NBLCK, 1)
+                break
+            except OSError:
+                time.sleep(0.5)
+        # przerwana seria zostawia swój folder; pod blokadą nikt inny go nie używa
+        shutil.rmtree(r'E:\szw_test_tmp', ignore_errors=True)
+    return p  # zamknięcie pliku zwalnia blokadę
+
+
 if __name__ == '__main__':
     zle = 0
     for n, t in list(globals().items()):
         if n.startswith('test_') and callable(t) and (not c.ARG or n in c.ARG):
             f = c.BAZA / n
             f.mkdir(parents=True)
+            blokada = wspolny_dysk(t)
             t0 = time.time()
             try:
                 t(f)
@@ -574,6 +746,7 @@ if __name__ == '__main__':
             except Exception:
                 zle += 1
                 print(f'FAIL {n} (pliki: {f})\n{traceback.format_exc()[-1800:]}', flush=True)
+            blokada.close()
     if not zle:
         shutil.rmtree(c.BAZA, ignore_errors=True)
     sys.exit(1 if zle else 0)

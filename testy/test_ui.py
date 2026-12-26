@@ -38,7 +38,7 @@ class Strona:
         self.p.on("console", lambda m: m.type in ("error", "warning") and self.bledy.append(m.text))
         self.p.on("pageerror", lambda e: self.bledy.append(str(e)))
         self.p.goto(adres)
-        self.czekaj("!!window.Atrapa && document.querySelectorAll('.wiersz:not([hidden])').length > 0")
+        self.czekaj("!!window.Atrapa && document.querySelectorAll('.wiersz:not([hidden])').length > 0", ms=45000)  # samo wczytanie: na zajętym komputerze trwa długo
     def folder(self, *kroki):
         for n in kroki:
             self.wiersz(n).dblclick()
@@ -286,7 +286,7 @@ def pakowanie_prognoza_i_tryb_odwrotny(s):
     s.pytanie()
     c = s.polecenia("spakuj")[-1]
     assert c["cel"] == "D:\\Projekty\\nagranie.szw" and c["poziom"] == 7 and c["szyfr"] == "" and c["naprawa"] == 3 and c["test_po"] is True, c
-    pola = "wejscie cel format poziom duplikaty wnetrze filtry naprawa szyfr kdf sila haslo plik_klucz klucze haslo_klucza bez_hasla ukryj_nazwy slownik_mb watki ram_mb test_po czesci_mb id cmd karta".split()
+    pola = "wejscie cel format poziom duplikaty wnetrze filtry turbo naprawa szyfr kdf sila haslo plik_klucz klucze haslo_klucza bez_hasla ukryj_nazwy slownik_mb watki ram_mb test_po czesci_mb id cmd karta".split()
     assert set(c) == set(pola), set(c) ^ set(pola)
 
 
@@ -1018,6 +1018,88 @@ def zamykanie_okna(s):
     s.dialog().get_by_role("button", name="Dokończ w tle").click()
     s.czekaj("Atrapa.zamkniete === true")
     assert not s.polecenia("anuluj")
+
+
+@test
+def zamykanie_przed_godzina(s):
+    """Godzina wznowienia i planowana przerwa działają tylko przy otwartym oknie, więc program o nich mówi."""
+    s.p.evaluate("Atrapa.predkosc = 5")
+    s.upusc("D:\\Archiwa\\projekt.7z")
+    s.dialog().get_by_role("button", name="Rozpakuj", exact=True).click()
+    s.p.locator("#trwajace").get_by_text("Zostało").first.wait_for()
+    # przerwa z godziną końca: postęp jest zapisany, a mimo to program pyta
+    s.p.locator("#przerwij").click()
+    s.czekaj("document.getElementById('przerwa').textContent.includes('Możesz zamknąć program')")
+    s.p.evaluate("Atrapa.emituj('zamykanie')")
+    s.czekaj("Atrapa.zamkniete === true")
+    s.p.evaluate("Atrapa.zamkniete = false; Atrapa.przerwa(Math.floor(Date.now() / 1000) + 7200)")
+    s.czekaj("document.getElementById('przerwa').textContent.includes('Nie zamykaj do tego czasu')")
+    assert s.p.evaluate("Atrapa.ile") > 0, "bez liczby zadań okno zamyka się bez pytania"
+    s.p.evaluate("Atrapa.emituj('zamykanie')")
+    s.p.get_by_role("heading", name="Zamknąć program przed czasem?").wait_for()
+    s.zrzut("49_zamkniecie_przed_godzina")
+    s.dialog().get_by_role("button", name="Wróć").click()
+    assert not s.p.evaluate("Atrapa.zamkniete")
+    s.p.locator("#przerwa").get_by_role("button", name="Wznów pracę").click()
+    # zaplanowana przerwa w trakcie zadań
+    s.p.evaluate("Atrapa.plan({ co: 'przerwa', o: Math.floor(Date.now() / 1000) + 3600, wznow_o: 0, zostalo: null, wylaczam: false })")
+    s.p.evaluate("Atrapa.emituj('zamykanie')")
+    s.p.get_by_text("Zamknięcie okna odwołuje przerwę zaplanowaną").wait_for()
+    s.dialog().get_by_role("button", name="Wróć").click()
+
+
+@test
+def silnik_znika_przy_wylaczaniu(s):
+    """Gdy Windows się zamyka, okno nie uruchamia silnika od nowa."""
+    s.p.evaluate("Atrapa.plan({ co: 'wylacz', o: null, wznow_o: 0, zostalo: 0, wylaczam: true }); Atrapa.awaria()")
+    s.p.get_by_text("bo komputer się wyłącza").wait_for()
+
+
+@test
+def uwaga_przy_usunietych_zrodlach(s):
+    """Archiwum pod inną nazwą i źródła w Koszu: karta musi podać nową nazwę."""
+    s.p.evaluate("Atrapa.predkosc = 5000; Atrapa.uwagaPakowania = 'archiwum zapisano jako „D:\\\\x (2).szw”'")
+    s.folder("Dane (D:)", "Projekty")
+    s.wiersz("plan pracy.docx").click()
+    s.p.click("[data-akcja=spakuj]")
+    s.dialog().get_by_role("button", name="Spakuj", exact=True).click()
+    s.pytanie("Usuń po spakowaniu")
+    s.p.locator("#zakonczone").get_by_text("Archiwum zapisano jako").wait_for()
+
+
+@test
+def postep_prognozy_i_tryb_ekstremalnie_szybki(s):
+    s.p.evaluate("Atrapa.wolnaPrognoza = 900")
+    s.folder("Dane (D:)", "Projekty")
+    s.wiersz("plan pracy.docx").click()
+    s.p.click("[data-akcja=spakuj]")
+    d = s.dialog()
+    pasek = d.get_by_role("progressbar", name="Postęp prognozy")
+    d.get_by_text("Szukam plików, znalezione: 1200").wait_for()
+    assert pasek.get_attribute("aria-valuenow") is None
+    d.get_by_text("Czytam próbki, 8%").wait_for()
+    assert pasek.get_attribute("aria-valuenow") == "8"
+    d.get_by_text("Sprawdzam poziomy, 24%").wait_for()
+    d.locator(".prognoza tbody tr").nth(12).wait_for()
+    assert not pasek.is_visible()
+    s.p.evaluate("Atrapa.wolnaPrognoza = 0")
+    turbo = d.get_by_label("Ekstremalnie szybko")
+    turbo.check()
+    d.get_by_text("Poziom 1: ekstremalnie szybko, Zstandard").wait_for()
+    d.locator(".prognoza tr.wybrany", has_text="Ekstr. szybki").wait_for()
+    q = s.polecenia("prognoza")[-1]
+    assert q["turbo"] and q["naprawa"] == 0, q
+    # wybór innego poziomu przywraca ustawienia sprzed trybu
+    d.locator(".prognoza tbody tr").nth(7).click()
+    assert not turbo.is_checked()
+    s.czekaj("() => { const q = Atrapa.polecenia.filter(x => x.cmd === 'prognoza').at(-1); return !q.turbo && q.naprawa === 3; }")
+    turbo.check()
+    d.get_by_role("button", name="Spakuj", exact=True).click()
+    # pliki źródłowe mają trafić do Kosza, więc test odczytu zostaje
+    s.dialog().get_by_role("button", name="Usuń po spakowaniu").click()
+    s.czekaj("() => Atrapa.polecenia.some(x => x.cmd === 'spakuj')")
+    q = s.polecenia("spakuj")[-1]
+    assert q["turbo"] and q["poziom"] == 1 and q["test_po"] and q["naprawa"] == 0, q
 
 
 @test

@@ -200,7 +200,9 @@ fn pobierz_akcje(p: State<Program>) -> Vec<Akcja> {
 
 #[tauri::command]
 fn pokaz_okno(okno: WebviewWindow, p: State<Program>) {
-    if p.cicho.swap(false, Ordering::Relaxed) {
+    // użytkownik mógł otworzyć okno, zanim strona się wczytała
+    let otwarte = okno.is_visible().unwrap_or(false) && !okno.is_minimized().unwrap_or(true);
+    if p.cicho.swap(false, Ordering::Relaxed) && !otwarte {
         pokaz_zwiniete(&okno);
         dopasuj_widzet(okno.app_handle());
         // strona nie słuchała jeszcze, gdy poszła pierwsza wiadomość o widoczności

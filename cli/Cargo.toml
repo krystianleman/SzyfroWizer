@@ -11,6 +11,7 @@ obce = { path = "../obce" }
 skojarzenia = { path = "../skojarzenia" }
 harmonogram = { path = "../harmonogram" }
 dziennik = { path = "../dziennik" }
+nazwy = { path = "../nazwy" }
 blake3 = "1.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

@@ -2,7 +2,7 @@
 use crate::format::Kawalek;
 use crate::dysk::Szybkosc;
 use crate::silniki::{self, klasa, Klasa};
-use crate::{blad, pakuj, wnetrze, Praca, Wynik, ANULOWANO};
+use crate::{blad, pakuj, wnetrze, Praca, Wynik};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
@@ -13,7 +13,9 @@ use std::time::Instant;
 const MB: usize = 1 << 20;
 /// Tyle danych czyta prognoza: mniejsze zbiory w całości, z większych równo rozłożone okna.
 const KOTWICA: u64 = 48 << 20;
-const OKNO: u64 = 4 << 20;
+const OKNO: u64 = 2 << 20;
+/// Mniejszy plik czytamy w całości: ucięty dokument nie dałby się rozebrać i udawałby nieściśliwy.
+const CALY: u64 = 4 << 20;
 /// Tyle najwyżej rozwija z Deflate razem ze wszystkich plików. Zwykłe dane (do ok. 10 razy) mieszczą się z zapasem.
 const ROZWINIETE: u64 = 512 << 20;
 /// Tyle wolno rozwinąć łącznie, razem ze strumieniami, które na nic się nie przydały.
@@ -82,6 +84,8 @@ pub struct Opcje {
     pub wnetrze: bool,
     pub test_po: bool,
     pub slownik_mb: usize,
+    /// poziom 1 liczony w trybie ekstremalnie szybkim
+    pub turbo: bool,
 }
 
 /// Wynik jednego poziomu na próbce (czasy: sekundy procesora na bajt, bez współbieżności).
@@ -123,6 +127,9 @@ pub struct Pomiary {
     pub blad_okien: f64,
     /// poziom 5 na prawdziwych blokach: (rodzaj, początek, długość, stosunek, pakowanie, odczyt)
     pub bloki5: Vec<(u8, usize, usize, f64, f64, f64)>,
+    /// stosunek wzorca (poziom 3) na tych samych blokach
+    #[serde(default)]
+    pub wzorce5: Vec<f64>,
     /// długość strumienia zebranego przez prognozę
     pub strumien: usize,
 }
@@ -139,6 +146,44 @@ fn cykle() -> u64 {
     c
 }
 
+/// Cykle na sekundę. Najlepsza z krótkich prób: na zajętym komputerze pozostałe przerywa inny program.
+fn cykle_na_sekunde() -> f64 {
+    (0..20).map(|_| {
+        let (t, c) = (Instant::now(), cykle());
+        while t.elapsed().as_micros() < 300 {
+            std::hint::spin_loop();
+        }
+        (cykle() - c) as f64 / t.elapsed().as_secs_f64()
+    }).fold(1.0, f64::max)
+}
+
+/// Pamięć na jeden wątek prognozy: blok 16 MB poziomu 5 albo pełna próbka na poziomie 3.
+const NA_WATEK: u64 = 142 << 20;
+/// Przybliżony koszt bajtu na poziomie: pakowanie i odczyt. Służy tylko paskowi postępu.
+const KOSZT: [(u64, u64); 13] = [(0, 0), (3, 1), (3, 1), (5, 1), (150, 1), (45, 5), (110, 5), (200, 5), (200, 5), (400, 5), (130, 130), (240, 240), (460, 460)];
+
+/// Postęp jednego pomiaru: kolejne przebiegi (bajty, koszt bajtu).
+struct Miara<'a> {
+    pr: &'a Praca,
+    fazy: std::collections::VecDeque<(u64, u64)>,
+}
+impl Miara<'_> {
+    fn krok(&mut self, mut n: u64) -> bool {
+        while let Some(f) = self.fazy.front_mut().filter(|_| n > 0) {
+            let ile = n.min(f.0);
+            self.pr.postep.dodaj(ile * f.1);
+            (f.0, n) = (f.0 - ile, n - ile);
+            if f.0 == 0 {
+                self.fazy.pop_front();
+            }
+        }
+        self.pr.reg.bramka(&self.pr.st)
+    }
+    fn koniec(self) {
+        self.pr.postep.dodaj(self.fazy.iter().map(|f| f.0 * f.1).sum());
+    }
+}
+
 struct Czesc {
     nr: usize,
     okno: usize,
@@ -151,7 +196,7 @@ struct Czesc {
 }
 
 /// Czyta całość albo okna rozłożone równo po wszystkich bajtach, w kolejności pakowania.
-fn czytaj(pliki: &[pakuj::Wejscie], razem: u64, wn: bool, pr: &Praca) -> Vec<Czesc> {
+fn czytaj(pliki: &[pakuj::Wejscie], razem: u64, wn: bool, watki: usize, pr: &Praca) -> Vec<Czesc> {
     let okien = KOTWICA / OKNO;
     let mut co: Vec<(usize, u64, u64, usize)> = vec![];
     let mut poz = 0u64;
@@ -169,10 +214,12 @@ fn czytaj(pliki: &[pakuj::Wejscie], razem: u64, wn: bool, pr: &Praca) -> Vec<Cze
                 }
                 if a < b {
                     // plik do rozbioru trzeba czytać od początku
-                    let a = if wn && p.rozm <= wnetrze::MAX_PLIK as u64 { od } else { a };
-                    let ile = if p.rozm <= OKNO { p.rozm } else { b - a.min(b) }.min(2 * OKNO);
+                    let od_poczatku = wn && p.rozm <= wnetrze::MAX_PLIK as u64;
+                    let a = if od_poczatku { od } else { a };
+                    let ile = if p.rozm <= CALY { p.rozm } else { b - a.min(b) }.min(2 * CALY);
                     co.push((nr, a - od, ile, i as usize));
-                    if a == od {
+                    // z dużego pliku potrzebne są też następne okna, nawet gdy pierwsze trafiło w jego początek
+                    if od_poczatku || p.rozm <= CALY {
                         break;
                     }
                 }
@@ -180,13 +227,14 @@ fn czytaj(pliki: &[pakuj::Wejscie], razem: u64, wn: bool, pr: &Praca) -> Vec<Cze
         }
         poz += p.rozm;
     }
+    pr.postep.etap("Czytam próbki", co.iter().map(|c| c.2).sum());
     let pula = wnetrze::Pula::nowa(ROZWINIETE, PRACA);
     let nast = AtomicUsize::new(0);
     let wy: Vec<Mutex<Option<Czesc>>> = co.iter().map(|_| Mutex::new(None)).collect();
     let stop = || pr.st.anulowane();
     std::thread::scope(|s| {
-        for _ in 0..pr.reg.watki().min(co.len()) {
-            s.spawn(|| loop {
+        for _ in 0..watki.min(co.len()) {
+            s.spawn(|| { regulator::watek_pilny(); loop {
                 let k = nast.fetch_add(1, SeqCst);
                 let Some(&(nr, od, ile, okno)) = co.get(k) else { break };
                 if !pr.reg.bramka(&pr.st) {
@@ -212,7 +260,8 @@ fn czytaj(pliki: &[pakuj::Wejscie], razem: u64, wn: bool, pr: &Praca) -> Vec<Cze
                 }
                 c.strumien = d;
                 *wy[k].lock().unwrap() = Some(c);
-            });
+                pr.postep.dodaj(ile);
+            } });
         }
     });
     wy.into_iter().filter_map(|x| x.into_inner().unwrap()).collect()
@@ -277,9 +326,8 @@ fn zmierz5(d: Vec<u8>, k: Klasa, takt: f64, krok: silniki::Krok) -> Wynik<(f64, 
     Ok((m as f64 / n as f64, na_b(c2 - c), na_b(cykle() - c2)))
 }
 
-fn zmierz(czesci: Vec<Czesc>, op: &Opcje, bloki: &[usize], pr: &Praca) -> Wynik<Pomiary> {
+fn zmierz(czesci: Vec<Czesc>, op: &Opcje, bloki: &[usize], watki: usize, pr: &Praca) -> Wynik<Pomiary> {
     let t0 = Instant::now();
-    let c0 = cykle();
     let mut dane: Vec<u8> = vec![];
     let mut odcinki: Vec<(Klasa, f64)> = vec![];
     let mut znane: HashSet<[u8; 32]> = HashSet::new();
@@ -291,7 +339,7 @@ fn zmierz(czesci: Vec<Czesc>, op: &Opcje, bloki: &[usize], pr: &Praca) -> Wynik<
             koszty.push((c.nr, c.strumien.len() as u64, c.rozbior as f64, c.skladanie as f64));
         }
         let (mut poz, przed) = (0, dane.len());
-        for (n, s) in pakuj::fragmenty(&c.strumien, true) {
+        for (n, s) in pakuj::fragmenty(&c.strumien, !op.turbo) {
             if s.is_none_or(|s| znane.insert(s)) {
                 dane.extend_from_slice(&c.strumien[poz..poz + n]);
             }
@@ -303,8 +351,7 @@ fn zmierz(czesci: Vec<Czesc>, op: &Opcje, bloki: &[usize], pr: &Praca) -> Wynik<
         let s = sumy.entry(c.klasa).or_default();
         *s = (s.0 + c.przed, s.1 + c.rozbior, s.2 + c.skladanie, s.3 + nowe);
     }
-    // cykle na sekundę: ten wątek liczył bez przerw
-    let takt = (cykle() - c0) as f64 / t0.elapsed().as_secs_f64().max(1e-6);
+    let takt = cykle_na_sekunde();
     if dane.is_empty() {
         return blad("nie mogę odczytać plików");
     }
@@ -313,7 +360,7 @@ fn zmierz(czesci: Vec<Czesc>, op: &Opcje, bloki: &[usize], pr: &Praca) -> Wynik<
         podziel(odcinki.iter().copied(), blok as f64).into_iter().map(|(k, n, _)| { od += n as usize; (k, od - n as usize, od) }).filter(|x| x.2 > x.1).collect()
     };
     let u3 = |n: usize| silniki::ustawienia(3, n.div_ceil(MB));
-    let wzor = |d: Vec<u8>, k: Klasa| silniki::pakuj(d, &u3(MB), k, &mut |_| pr.reg.bramka(&pr.st)).map_or(0, |w| w.2.len());
+    let wzor = |d: Vec<u8>, k: Klasa, krok: silniki::Krok| silniki::pakuj(d, &u3(MB), k, krok).map_or(0, |w| w.2.len());
 
     // próbki wyższych poziomów: z bloków tego poziomu, dzielone między rodzaje danych
     let mut probki: BTreeMap<(u8, Klasa), Vec<u8>> = BTreeMap::new();
@@ -367,8 +414,24 @@ fn zmierz(czesci: Vec<Czesc>, op: &Opcje, bloki: &[usize], pr: &Praca) -> Wynik<
     let sumy_blokow: Mutex<BTreeMap<(usize, Klasa), [u64; 4]>> = Mutex::default();
     let wyn = Mutex::new(w);
     let stosunki: Mutex<Vec<(f64, f64)>> = Mutex::default();
+    let maly = |p: u8, k: Klasa| probki[&(p, k)].len() != ile_rodzaju[&(p, k)];
+    let fazy = |z: &Praca1| -> std::collections::VecDeque<(u64, u64)> {
+        let para = |n: usize, p: u8| [(n as u64, KOSZT[p as usize].0), (n as u64, KOSZT[p as usize].1)];
+        match z {
+            Praca1::Szyfr | Praca1::Kdf => Default::default(),
+            Praca1::Okno(o) => [para(okna[o].iter().map(|z| z.1 - z.0).sum(), 1)[0]].into(),
+            Praca1::Piec(_, a, b) => [para(b - a, 5)[0], para(b - a, 5)[1], para(b - a, 3)[0]].into(),
+            Praca1::Blok(nr, p, _, a, b) => para(b - a, *p)[..if *nr < 3 { 2 } else { 1 }].iter().copied().collect(),
+            Praca1::Poziom(p, k) => {
+                let (n, m) = (probki[&(*p, *k)].len(), maly(*p, *k));
+                para(n, 3)[..m as usize].iter().chain(&para(n, 5)[..if m && *p > 5 { 2 } else { 0 }]).chain(&para(n, *p)).copied().collect()
+            }
+        }
+    };
+    pr.postep.etap("Sprawdzam poziomy", zad.iter().flat_map(&fazy).map(|f| f.0 * f.1).sum::<u64>().max(1));
     let licz = |z: &Praca1| -> Wynik<()> {
-        let mut krok = |_: u64| pr.reg.bramka(&pr.st);
+        let mut miara = Miara { pr, fazy: fazy(z) };
+        let mut krok = |n: u64| miara.krok(n);
         match z {
             Praca1::Szyfr => {
                 let mut d = szyfry::Dostep::default();
@@ -381,7 +444,10 @@ fn zmierz(czesci: Vec<Czesc>, op: &Opcje, bloki: &[usize], pr: &Praca) -> Wynik<
             }
             Praca1::Piec(k, a, b) => {
                 let (s, p, o) = zmierz5(dane[*a..*b].to_vec(), *k, takt, &mut krok)?;
-                wyn.lock().unwrap().bloki5.push((*k as u8, *a, b - a, s, p, o));
+                let wz = wzor(dane[*a..*b].to_vec(), *k, &mut krok) as f64 / (b - a) as f64;
+                let mut w = wyn.lock().unwrap();
+                w.bloki5.push((*k as u8, *a, b - a, s, p, o));
+                w.wzorce5.push(wz);
             }
             Praca1::Okno(o) => {
                 let d: Vec<u8> = okna[o].iter().flat_map(|z| &dane[z.0..z.1]).copied().collect();
@@ -400,7 +466,7 @@ fn zmierz(czesci: Vec<Czesc>, op: &Opcje, bloki: &[usize], pr: &Praca) -> Wynik<
             Praca1::Poziom(p, k) => {
                 let d = probki[&(*p, *k)].clone();
                 let n = d.len();
-                let wzorzec = if n == ile_rodzaju[&(*p, *k)] { 0.0 } else { wzor(d.clone(), *k) as f64 / n as f64 };
+                let wzorzec = if maly(*p, *k) { wzor(d.clone(), *k, &mut krok) as f64 / n as f64 } else { 0.0 };
                 let p5 = if *p > 5 && wzorzec > 0.0 { zmierz5(d.clone(), *k, takt, &mut krok)? } else { (0.0, 0.0, 0.0) };
                 let u = silniki::ustawienia(*p, n.div_ceil(MB));
                 let c = cykle();
@@ -419,12 +485,12 @@ fn zmierz(czesci: Vec<Czesc>, op: &Opcje, bloki: &[usize], pr: &Praca) -> Wynik<
                 let n = d.len();
                 let c = cykle();
                 let (m, c2, c3) = if *nr < 3 {
-                    let (si, fi, w) = silniki::pakuj(d, &silniki::ustawienia(*p, n.div_ceil(MB)), *k, &mut krok)?;
+                    let (si, fi, w) = silniki::pakuj(d, &silniki::ustawienia(*p, n.div_ceil(MB)).turbo(op.turbo), *k, &mut krok)?;
                     let (m, c2) = (w.len(), cykle());
                     silniki::rozpakuj(w, si, *p, fi, n, &mut krok)?;
                     (m, c2, cykle())
                 } else {
-                    (wzor(d, *k), c, c)
+                    (wzor(d, *k, &mut krok), c, c)
                 };
                 let mut s = sumy_blokow.lock().unwrap();
                 let s = s.entry((*nr, *k)).or_default();
@@ -433,19 +499,20 @@ fn zmierz(czesci: Vec<Czesc>, op: &Opcje, bloki: &[usize], pr: &Praca) -> Wynik<
                 }
             }
         }
+        miara.koniec();
         Ok(())
     };
     let nast = AtomicUsize::new(0);
     let awaria = Mutex::new(None);
     std::thread::scope(|s| {
-        for _ in 0..pr.reg.watki() {
-            s.spawn(|| loop {
+        for _ in 0..watki {
+            s.spawn(|| { regulator::watek_pilny(); loop {
                 let Some(z) = zad.get(nast.fetch_add(1, SeqCst)) else { break };
                 if let Err(e) = licz(z) {
                     awaria.lock().unwrap().get_or_insert(e);
                     break;
                 }
-            });
+            } });
         }
     });
     pr.dalej()?;
@@ -481,7 +548,7 @@ fn blad_okien(o: &[(f64, f64)]) -> f64 {
 }
 
 /// Koszt otwarcia pliku. Pliki są już raz przeczytane, tak jak będą przy pakowaniu po prognozie.
-fn otwarcie(pliki: &[pakuj::Wejscie], pr: &Praca) -> f64 {
+fn otwarcie(pliki: &[pakuj::Wejscie], watki: usize) -> f64 {
     let male: Vec<_> = pliki.iter().filter(|p| p.rozm > 0 && p.rozm <= MB as u64).collect();
     let ile = male.len().min(256);
     if ile == 0 {
@@ -490,8 +557,9 @@ fn otwarcie(pliki: &[pakuj::Wejscie], pr: &Praca) -> f64 {
     let nast = AtomicUsize::new(0);
     let suma = Mutex::new(0.0);
     std::thread::scope(|s| {
-        for _ in 0..pr.reg.watki().min(ile) {
+        for _ in 0..watki.min(ile) {
             s.spawn(|| {
+                regulator::watek_pilny();
                 let t = Instant::now();
                 loop {
                     let k = nast.fetch_add(1, SeqCst);
@@ -509,19 +577,20 @@ fn otwarcie(pliki: &[pakuj::Wejscie], pr: &Praca) -> f64 {
 
 /// Pomiary dla podanych plików (bez rachunku).
 pub fn pomiary(wejscie: &[PathBuf], op: &Opcje, pr: &Praca) -> Wynik<(Vec<pakuj::Wejscie>, Pomiary)> {
-    pr.postep.etap("Prognoza", 0);
-    let (mut pliki, _) = pakuj::zbierz(wejscie, &[])?;
+    let pilna = pr.reg.pilna_praca(NA_WATEK, &pr.st);
+    let watki = pilna.watki;
+    pr.postep.etap("Szukam plików", 0);
+    let (mut pliki, _) = pakuj::zbierz_z(wejscie, &[], Some(pr))?;
     pakuj::ustaw_kolejnosc(&mut pliki);
     let razem: u64 = pliki.iter().map(|p| p.rozm).sum();
     if pliki.iter().all(|p| p.folder) {
         return blad("nie ma czego pakować");
     }
-    let _ram = pr.reg.rezerwuj(1700 << 20, &pr.st).ok_or(ANULOWANO)?;
-    let czesci = czytaj(&pliki, razem, op.wnetrze, pr);
+    let czesci = czytaj(&pliki, razem, op.wnetrze, watki, pr);
     pr.dalej()?;
     let bloki: Vec<usize> = (0..13).map(|p| pakuj::dobierz(p, op.slownik_mb, razem, pr.reg.watki()).blok).collect();
-    let otw = otwarcie(&pliki, pr);
-    let p = if razem == 0 { Pomiary::default() } else { Pomiary { otwarcie: otw, ..zmierz(czesci, op, &bloki, pr)? } };
+    let otw = otwarcie(&pliki, watki);
+    let p = if razem == 0 { Pomiary::default() } else { Pomiary { otwarcie: otw, ..zmierz(czesci, op, &bloki, watki, pr)? } };
     Ok((pliki, p))
 }
 
@@ -565,6 +634,8 @@ pub struct Srodek {
     /// jak daleko od próbki do całości (średni logarytm przeliczenia)
     pub niep: f64,
     pub okna: f64,
+    /// rozmiar, gdyby każdy blok ścisnął się tylko tak jak wzorcem (poziom 3); 0 = brak
+    pub sufit: f64,
 }
 impl Srodek {
     /// Przedziały: rozmiar, czas, odczyt.
@@ -574,7 +645,13 @@ impl Srodek {
         let l = q.ln() + if p > 3 { a * self.niep } else { 0.0 };
         let q = l.hypot(1.645 * self.okna).exp();
         let z = |x: f64, (q, a): (f64, f64)| ((x / q - a).max(0.0), x * q + a);
-        [z(self.rozmiar, (q, 0.0)), z(self.czas, st::CZAS[g]), z(self.odczyt, st::ODCZYT[g])]
+        let mut roz = z(self.rozmiar, (q, 0.0));
+        if self.sufit > 0.0 {
+            // niepewność przeliczenia małej próbki nie może obiecywać gorszego wyniku niż zmierzony szybki poziom
+            let (qs, _) = st::ROZMIAR[1];
+            roz.1 = roz.1.min(self.sufit * qs.ln().hypot(1.645 * self.okna).exp()).max(self.rozmiar);
+        }
+        [roz, z(self.czas, st::CZAS[g]), z(self.odczyt, st::ODCZYT[g])]
     }
     /// Czas na zmierzonym dysku: (gdy archiwum po zapisie zostaje w pamięci Windows, gdy trzeba je czytać z dysku).
     /// Etapy idą kolejno, a w każdym dysk i procesor pracują naraz, więc liczy się wolniejszy z nich.
@@ -616,16 +693,30 @@ fn praca(zad: impl Iterator<Item = f64>, w: usize, s: impl Fn(usize) -> f64) -> 
     }
 }
 
+/// Stosunek wzorca na wszystkich danych rodzaju, dla najbliższego zmierzonego rozmiaru bloku.
+fn wzorzec(r: &Rodzaj, blok: f64) -> Option<f64> {
+    let cel = blok.min(r.n as f64);
+    let odl = |x: &usize| (*x as f64 / cel).ln().abs();
+    r.wzorce.iter().min_by(|x, y| odl(x.0).total_cmp(&odl(y.0))).map(|x| *x.1)
+}
+
 /// Poziom 5 z pełnych bloków na odcinku strumienia: (stosunek, pakowanie, odczyt).
+/// Bloków jest najwyżej kilka. Gdy to tylko część danych, ich stosunek poprawia wzorzec zmierzony na wszystkich:
+/// inaczej kilka gorzej ściśliwych bloków zrobiłoby z cięższego poziomu gorszy od lekkiego.
 fn piec(p: &Pomiary, k: u8, od: f64, kon: f64) -> Option<(f64, f64, f64)> {
-    let b: Vec<_> = p.bloki5.iter().filter(|x| x.0 == k).collect();
+    let nr: Vec<usize> = (0..p.bloki5.len()).filter(|i| p.bloki5[*i].0 == k).collect();
+    let b: Vec<_> = nr.iter().map(|i| &p.bloki5[*i]).collect();
     let mut w: Vec<f64> = b.iter().map(|x| (kon.min((x.1 + x.2) as f64) - od.max(x.1 as f64)).max(0.0)).collect();
     if w.iter().sum::<f64>() < 0.25 * (kon - od) {
         w = b.iter().map(|x| x.2 as f64).collect();
     }
     let s: f64 = w.iter().sum();
     let sr = |f: fn(&(u8, usize, usize, f64, f64, f64)) -> f64| b.iter().zip(&w).map(|(x, w)| w * f(x)).sum::<f64>() / s;
-    (s > 0.0).then(|| (sr(|x| x.3), sr(|x| x.4), sr(|x| x.5)))
+    let r = p.rodzaje.get(&k)?;
+    let zmierzone: usize = b.iter().map(|x| x.2).sum();
+    let wz: f64 = nr.iter().zip(&w).map(|(i, w)| w * p.wzorce5.get(*i).copied().unwrap_or(0.0)).sum::<f64>() / s;
+    let popr = if wz > 0.0 && (zmierzone as f64) < 0.9 * r.n as f64 { wzorzec(r, zmierzone as f64 / b.len() as f64).map_or(1.0, |c| c / wz) } else { 1.0 };
+    (s > 0.0).then(|| (sr(|x| x.3) * popr, sr(|x| x.4), sr(|x| x.5)))
 }
 
 /// Rachunek z pomiarów. `pliki`: rodzaj i rozmiar w kolejności pakowania, bez folderów;
@@ -645,7 +736,7 @@ pub fn rachunek(pliki: &[(Klasa, u64)], koszty: &HashMap<usize, (f64, f64, f64)>
     let bloki = podziel(pliki.iter().map(strumien), z.blok as f64);
     // gdy prognoza czytała tylko okna, położenie w strumieniu jest przeliczone
     let skala = pm.strumien as f64 / bloki.iter().map(|x| x.1).sum::<f64>().max(1.0);
-    let (mut roz, mut niep, mut poz, mut plik) = (0.0, 0.0, 0.0, 0);
+    let (mut roz, mut sufit, mut niep, mut poz, mut plik) = (0.0, 0.0, 0.0, 0.0, 0);
     let mut zad: Vec<(f64, f64, f64)> = vec![]; // pakowanie, odczyt, plików
     for (k, n, il) in bloki {
         let (k, moje) = (k as u8, plik..plik + il as usize);
@@ -678,20 +769,24 @@ pub fn rachunek(pliki: &[(Klasa, u64)], koszty: &HashMap<usize, (f64, f64, f64)>
             } else {
                 let u: f64 = f.0 / q.p5.0;
                 niep += n * sto * u.ln().abs();
-                sto *= u.powf(b);
+                // wykładnik > 1 oddaje zysk z dłuższego bloku; przy danych gorszych od próbki tylko powiększałby błąd
+                sto *= u.powf(if u < 1.0 { b } else { 1.0 });
                 if p < 10 {
                     a *= f.1 / q.p5.1;
                     o *= f.2 / q.p5.2;
                 }
             }
         } else if q.wzorzec > 0.0 {
-            let cel = n.min(r.n as f64);
-            let odl = |x: &usize| (*x as f64 / cel).ln().abs();
-            if let Some((_, wz)) = r.wzorce.iter().min_by(|x, y| odl(x.0).total_cmp(&odl(y.0))) {
-                niep += n * sto * (wz / q.wzorzec).ln().abs();
-                sto *= (wz / q.wzorzec).powf(b);
+            if let Some(wz) = wzorzec(r, n) {
+                let u: f64 = wz / q.wzorzec;
+                niep += n * sto * u.ln().abs();
+                sto *= u.powf(if u < 1.0 { b } else { 1.0 });
             }
         }
+        // LZMA2, CM i mocny Zstandard na tym samym bloku nie wypadają gorzej od wzorca
+        let gora = wzorzec(r, n).filter(|_| p > 3).unwrap_or(1.0).min(1.0);
+        sto = sto.min(gora);
+        sufit += n * gora;
         if p > 3 && q.n > 0 {
             let dl = (n / if z5.is_some() && p < 10 { 16.0 * MB as f64 } else { q.n as f64 }).max(1.0);
             a *= dl.powf(g);
@@ -711,10 +806,13 @@ pub fn rachunek(pliki: &[(Klasa, u64)], koszty: &HashMap<usize, (f64, f64, f64)>
         pliki.len() as f64 * otw / z.watki as f64
     };
     let bajty: u64 = pliki.iter().map(|x| x.1).sum();
-    let caly = roz + pliki.len() as f64 * st::IDX + 4096.0;
-    let n4 = (caly / 4096.0).ceil();
-    let zapas = if z.naprawa > 0 { (2.0 * (n4 / 8192.0).ceil().max(1.0)).max((n4 * z.naprawa as f64 / 100.0).ceil()) } else { 0.0 };
-    let rozmiar = caly + zapas * 4096.0 + 16.0 * (n4 + zapas) + if z.szyfr { st::NAGLOWEK } else { 0.0 };
+    let archiwum = |dane: f64| {
+        let caly = dane + pliki.len() as f64 * st::IDX + 4096.0;
+        let n4 = (caly / 4096.0).ceil();
+        let zapas = if z.naprawa > 0 { (2.0 * (n4 / 8192.0).ceil().max(1.0)).max((n4 * z.naprawa as f64 / 100.0).ceil()) } else { 0.0 };
+        caly + zapas * 4096.0 + 16.0 * (n4 + zapas) + if z.szyfr { st::NAGLOWEK } else { 0.0 }
+    };
+    let rozmiar = archiwum(roz);
     let test = if z.test_po { praca(zad.iter().map(|x| x.1), z.watki_odczyt, s) } else { 0.0 };
     Srodek {
         rozmiar,
@@ -723,6 +821,7 @@ pub fn rachunek(pliki: &[(Klasa, u64)], koszty: &HashMap<usize, (f64, f64, f64)>
         test,
         niep: niep / roz.max(1.0),
         okna: if p > 0 { pm.blad_okien } else { 0.0 },
+        sufit: if p > 3 { archiwum(sufit) } else { 0.0 },
     }
 }
 

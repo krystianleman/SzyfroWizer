@@ -9,7 +9,7 @@ import { nowaPara, stanKlucza } from "./klucze.js";
 import { poleTerminu } from "./termin.js";
 
 export const DOMYSLNE = {
-  format: "szw", poziom: 6, duplikaty: true, wnetrze: true, filtry: true, slownik_mb: 0, watki: 0, ram_mb: 0,
+  format: "szw", poziom: 6, duplikaty: true, wnetrze: true, filtry: true, turbo: false, slownik_mb: 0, watki: 0, ram_mb: 0,
   naprawa: 3, test_po: true, czesci_mb: 0,
   szyfr: "", kdf: "argon2id", sila: 1, ukryj_nazwy: true, zamykanie: "haslo", bez: "komputer",
 };
@@ -72,7 +72,8 @@ const lista = (opcje, wartosc, zmiana) => {
 };
 const liczbowe = (wartosc, zmiana, max) => el("input", { type: "number", min: 0, max, step: 1, value: wartosc || "", placeholder: "automatycznie", oninput: (e) => zmiana(Math.min(max, Math.max(0, Math.floor(+e.target.value || 0)))) });
 
-let otwarteOkno = null;
+let otwarteOkno = null, naPostepPrognozy = null;
+Silnik.on("prognoza", (m) => naPostepPrognozy?.(m));
 export function dolozPliki(pliki) {
   if (!otwarteOkno) return false;
   otwarteOkno(pliki);
@@ -84,7 +85,7 @@ export async function oknoPakowania(pliki, { rodzaj = "spakuj", ustawienia = nul
   const szyfrowanie = rodzaj === "zaszyfruj";
   const u = { ...DOMYSLNE, ...przypomnij("pakowanie", {}), ...ustawienia };
   if (!ustawienia) u.szyfr = "";
-  if (szyfrowanie) Object.assign(u, { format: "szw", poziom: 0, szyfr: u.szyfr || "xchacha20" });
+  if (szyfrowanie) Object.assign(u, { format: "szw", poziom: 0, turbo: false, szyfr: u.szyfr || "xchacha20" });
   // `plan`: to samo okno ustawia zadanie automatycznej archiwizacji zamiast pakować od razu
   const slowo = plan ? "Zapisz zadanie" : szyfrowanie ? "Zaszyfruj" : "Spakuj";
   const termin = plan && poleTerminu(plan);
@@ -95,10 +96,27 @@ export async function oknoPakowania(pliki, { rodzaj = "spakuj", ustawienia = nul
   const zHaslem = () => !obcy() || u.format === "zip" || u.format === "7z";
 
   // ---------- kompresja ----------
-  const suwak = el("input", { class: "suwak", type: "range", min: 0, max: 12, step: 1, "aria-label": "Poziom kompresji", oninput: () => { tryb = "poziom"; trybSeg.ustaw("poziom"); granicaEl.hidden = true; ustawPoziom(+suwak.value); } });
+  const suwak = el("input", { class: "suwak", type: "range", min: 0, max: 12, step: 1, "aria-label": "Poziom kompresji", oninput: () => { tryb = "poziom"; trybSeg.ustaw("poziom"); granicaEl.hidden = true; wybierzPoziom(+suwak.value); } });
   const opisPoziomu = el("p", { class: "etykieta" });
   const cialo = el("tbody", {});
   const notaPrognozy = el("p", { class: "pomoc", role: "status" });
+  // pasek: spis plików nie ma znanego końca, potem próbki (do 15%) i pomiar poziomów
+  const pasekP = el("i", {}), tasmaP = el("div", { class: "tasma", role: "progressbar", "aria-label": "Postęp prognozy", "aria-valuemin": 0, "aria-valuemax": 100 }, pasekP);
+  const opisP = el("p", { class: "pomoc" }), postepPrognozy = el("div", { class: "postep-prognozy", hidden: true }, tasmaP, opisP);
+  let poziomyOd = 0;
+  function pokazPostep(m) {
+    postepPrognozy.hidden = !m;
+    if (!m) { poziomyOd = 0; return; }
+    const f = m.wszystko > 0 ? Math.min(1, m.zrobione / m.wszystko) : 0, mierzy = m.etap === "Sprawdzam poziomy";
+    const cale = mierzy ? 15 + 85 * f : m.etap === "Czytam próbki" ? 15 * f : null;
+    tasmaP.classList.toggle("bez-konca", cale === null);
+    pasekP.style.transform = cale === null ? "" : `translateX(${cale - 100}%)`;
+    if (cale === null) tasmaP.removeAttribute("aria-valuenow"); else tasmaP.setAttribute("aria-valuenow", Math.round(cale));
+    if (mierzy && !poziomyOd) poziomyOd = Date.now();
+    const minelo = (Date.now() - poziomyOd) / 1000, zostalo = mierzy && f > .05 && minelo > 1 ? (minelo * (1 - f)) / f : null;
+    opisP.textContent = [m.etap || "Zaczynam", m.etap === "Szukam plików" && m.zrobione > 0 && `znalezione: ${m.zrobione.toLocaleString("pl")}`, cale !== null && `${Math.round(cale)}%`, zostalo !== null && `zostało około ${czas(Math.max(1, zostalo))}`].filter(Boolean).join(", ");
+  }
+  naPostepPrognozy = (m) => { if (m.id === idPrognozy) pokazPostep(m); };
   const granica = el("input", { type: "number", min: 0.1, step: "any", value: 10, "aria-label": "Granica", oninput: () => dobierzPoziom() });
   const jednostka = el("select", { "aria-label": "Jednostka", onchange: () => dobierzPoziom() });
   const dobrane = el("p", { class: "pomoc", role: "status" });
@@ -127,20 +145,43 @@ export async function oknoPakowania(pliki, { rodzaj = "spakuj", ustawienia = nul
       pole("Słownik (MB)", liczbowe(u.slownik_mb, (v) => { u.slownik_mb = v; odswiezPrognoze(600); }, 4096)),
       pole("Wątki", liczbowe(u.watki, (v) => (u.watki = v), 256)),
       pole("Limit pamięci (MB)", liczbowe(u.ram_mb, (v) => (u.ram_mb = v), 1048576))));
+  // ekstremalnie szybko: silnik sam wyłącza powtórki i wnętrze plików, tu znikają jeszcze dane naprawcze i test
+  let przedTurbo = null;
+  const turboW = zaznacz(u.turbo, "Ekstremalnie szybko", "Najkrótszy czas, większy plik. Wyłącza szukanie powtórek, dane naprawcze i test na końcu. Test wróci sam, gdy pliki źródłowe mają trafić do Kosza.", (v) => { ustawTurbo(v); odswiezPrognoze(); });
+  function ustawTurbo(v) {
+    if (v === u.turbo) return;
+    u.turbo = v;
+    if (v) {
+      przedTurbo = { poziom: u.poziom, naprawa: u.naprawa, test_po: u.test_po };
+      Object.assign(u, { poziom: 1, naprawa: 0, test_po: false });
+      tryb = "poziom";
+      trybSeg.ustaw("poziom");
+      granicaEl.hidden = true;
+    } else Object.assign(u, przedTurbo || { naprawa: DOMYSLNE.naprawa, test_po: DOMYSLNE.test_po });
+    turboW.p.checked = v;
+    for (const x of naprawaEl.querySelectorAll("input")) x.checked = +x.value === u.naprawa;
+    testPoW.p.checked = zTestem();
+    ustawPoziom(u.poziom);
+  }
+  /** Wybór innego poziomu wychodzi z trybu ekstremalnie szybkiego. */
+  function wybierzPoziom(p) {
+    if (u.turbo && p !== 1) { ustawTurbo(false); odswiezPrognoze(300); }
+    ustawPoziom(p);
+  }
   const tabela = el("table", { class: "prognoza" }, el("thead", {}, el("tr", {}, ["Poziom", "Metoda", "Rozmiar", "Pakowanie", "Rozpakowanie", "Pamięć"].map((t) => el("th", { scope: "col" }, t)))), cialo);
-  const zKompresja = el("div", { class: "zakladka" }, trybSeg.el, granicaEl, el("div", {}, opisPoziomu, suwak), notaPrognozy, tabela, zaawKompresja);
+  const zKompresja = el("div", { class: "zakladka" }, trybSeg.el, granicaEl, el("div", {}, opisPoziomu, suwak), turboW.el, notaPrognozy, postepPrognozy, tabela, zaawKompresja);
 
   function ustawPoziom(p) {
     u.poziom = Math.min(maxPoziom(), Math.max(0, p));
     suwak.max = maxPoziom();
     suwak.value = u.poziom;
-    opisPoziomu.textContent = opiszPoziom(u.format, u.poziom);
+    opisPoziomu.textContent = u.turbo && !obcy() ? "Poziom 1: ekstremalnie szybko, Zstandard" : opiszPoziom(u.format, u.poziom);
     suwak.setAttribute("aria-valuetext", opisPoziomu.textContent);
     for (const tr of cialo.children) tr.classList.toggle("wybrany", tr._p === u.poziom);
     podsumuj();
   }
   function rysujTabele() {
-    tabela.hidden = obcy();
+    tabela.hidden = turboW.el.hidden = obcy();
     if (obcy()) { notaPrognozy.textContent = "Prognoza rozmiaru i czasu działa tylko dla archiwów SZW."; return; }
     const w = prognoza?.poziomy;
     if (!w) { cialo.replaceChildren(); return; }
@@ -148,8 +189,8 @@ export async function oknoPakowania(pliki, { rodzaj = "spakuj", ustawienia = nul
     cialo.replaceChildren(...w.map((p) => {
       const s = el("i", {});
       s.style.width = Math.min(100, (p.rozmiar_max / caly) * 100) + "%";
-      const tr = el("tr", { onclick: () => { tryb = "poziom"; trybSeg.ustaw("poziom"); granicaEl.hidden = true; ustawPoziom(p.poziom); } },
-        el("td", {}, `${p.poziom}  ${POZIOMY[p.poziom]?.replace(/[+−]+$/, "") || ""}`), el("td", { title: metoda("szw", p.poziom) === "CM" ? OPIS_CM : null }, metoda("szw", p.poziom) || "–"), el("td", {}, bajtyOdDo(p.rozmiar_min, p.rozmiar_max), el("span", { class: "slupek", "aria-hidden": "true" }, s)),
+      const tr = el("tr", { onclick: () => { tryb = "poziom"; trybSeg.ustaw("poziom"); granicaEl.hidden = true; wybierzPoziom(p.poziom); } },
+        el("td", {}, `${p.poziom}  ${p.poziom === 1 && prognoza.turbo ? "Ekstr. szybki" : POZIOMY[p.poziom]?.replace(/[+−]+$/, "") || ""}`), el("td", { title: metoda("szw", p.poziom) === "CM" ? OPIS_CM : null }, metoda("szw", p.poziom) || "–"), el("td", {}, bajtyOdDo(p.rozmiar_min, p.rozmiar_max), el("span", { class: "slupek", "aria-hidden": "true" }, s)),
         el("td", {}, czasOdDo(p.czas_min, p.czas_max)), el("td", {}, czasOdDo(p.odczyt_min, p.odczyt_max)), el("td", {}, bajty(p.ram)));
       tr._p = p.poziom;
       return tr;
@@ -176,7 +217,7 @@ export async function oknoPakowania(pliki, { rodzaj = "spakuj", ustawienia = nul
       dobrane.textContent = tryb === "czas" ? `Za mało czasu. Najkrócej potrwa to ${czas(Math.min(...p.map((x) => x.czas_max)))}.` : `Nie zmieści się. Najmniejszy możliwy rozmiar to około ${bajty(Math.min(...p.map((x) => x.rozmiar_min)))}. Możesz podzielić archiwum na części w zakładce Cel.`;
       return;
     }
-    ustawPoziom(w.poziom);
+    wybierzPoziom(w.poziom);
     dobrane.textContent = `Wybrany poziom ${w.poziom}.` + (w.pewne ? "" : tryb === "czas" ? " Może zabraknąć czasu." : " Może się nie zmieścić, to górna granica prognozy.");
   }
 
@@ -190,18 +231,22 @@ export async function oknoPakowania(pliki, { rodzaj = "spakuj", ustawienia = nul
   async function pobierzPrognoze() {
     if (idPrognozy) Silnik.anuluj(idPrognozy);
     idPrognozy = null;
+    pokazPostep(null);
     if (obcy()) { prognoza = null; rysujTabele(); podsumuj(); return; }
     notaPrognozy.textContent = "Liczę prognozę na próbkach plików…";
+    pokazPostep({ etap: "", zrobione: 0, wszystko: 0 });
     dyskPrognozy = dyskCelu();
-    const p = Silnik.zapytaj({ cmd: "prognoza", wejscie, cel: dyskPrognozy && sciezkaCelu(), naprawa: u.naprawa, szyfr: u.szyfr, wnetrze: u.wnetrze && !szyfrowanie, test_po: zTestem(), slownik_mb: u.slownik_mb,
+    const p = Silnik.zapytaj({ cmd: "prognoza", wejscie, cel: dyskPrognozy && sciezkaCelu(), naprawa: u.naprawa, szyfr: u.szyfr, wnetrze: u.wnetrze && !szyfrowanie, turbo: u.turbo, test_po: zTestem(), slownik_mb: u.slownik_mb,
       kdf: u.zamykanie === "haslo" || u.zamykanie === "oba" ? u.kdf : "", sila: u.sila });
     idPrognozy = p.id;
+    const turbo = u.turbo;
     podsumuj();
     try {
       const w = await p;
       if (idPrognozy !== p.id) return;
       idPrognozy = null;
-      prognoza = Array.isArray(w.poziomy) ? w : null;
+      pokazPostep(null);
+      prognoza = Array.isArray(w.poziomy) ? { ...w, turbo } : null;
       notaPrognozy.textContent = prognoza ? `${plikow(w.plikow)}, ${bajty(w.bajty)}. Czasy to przedziały dla wolnego komputera; gdy używasz go do czegoś innego, praca potrwa dłużej.` : "Silnik nie podał prognozy.";
       rysujTabele();
       dobierzPoziom();
@@ -209,6 +254,7 @@ export async function oknoPakowania(pliki, { rodzaj = "spakuj", ustawienia = nul
     } catch (e) {
       if (idPrognozy !== p.id) return;
       idPrognozy = null;
+      pokazPostep(null);
       prognoza = null;
       if (!e.anulowane) notaPrognozy.textContent = "Nie udało się policzyć prognozy: " + e.tekst;
       rysujTabele();

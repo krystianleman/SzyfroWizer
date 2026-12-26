@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::Mutex;
 
 /// Po tylu awariach z rzędu zadanie czeka na decyzję użytkownika, zamiast wywracać program od nowa.
 pub const NAJWIECEJ_PROB: u32 = 3;
@@ -71,9 +72,45 @@ pub fn nowy_uid() -> String {
     format!("{:x}{:x}", czas ^ ((std::process::id() as u64) << 40), NR.fetch_add(1, Relaxed))
 }
 
+/// Po tylu dniach lista, której Windows nie umie odszyfrować, przestaje być próbowana przy każdym starcie.
+const NIECZYTELNA_DNI: u64 = 30;
+
+/// Znak dla innych silników, że ten proces pracuje, choć nie ma listy zadań (archiwizacja z harmonogramu).
+pub struct Pracuje(Option<(PathBuf, File)>);
+pub fn pracuje() -> Pracuje {
+    let f = || {
+        let p = plik_danych(&format!("pracuje_{}.lock", std::process::id())).ok()?;
+        std::fs::create_dir_all(p.parent()?).ok()?;
+        let z = File::create(&p).ok()?;
+        z.try_lock().ok()?;
+        Some((p, z))
+    };
+    Pracuje(f())
+}
+impl Drop for Pracuje {
+    fn drop(&mut self) {
+        if let Some((p, z)) = self.0.take() {
+            drop(z);
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+/// Czy na tym koncie liczy coś inny silnik: dokańcza zadania w tle albo robi kopię z harmonogramu. `moj`: własna lista zadań.
+/// Silnik bez zapisanych zadań (samo otwarte okno) nie ma pliku `.dat`, więc się nie liczy.
+pub fn inne_pracuja(moj: Option<&Magazyn>) -> bool {
+    let Ok(f) = plik_danych("") else { return false };
+    std::fs::read_dir(f).into_iter().flatten().flatten().map(|e| e.path()).any(|p| {
+        let n = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let liczy = n.ends_with(".lock") && (n.starts_with("pracuje_") || n.starts_with("zadania_") && p.with_extension("dat").exists());
+        liczy && !moj.is_some_and(|m| p == m.plik.with_extension("lock")) && File::options().write(true).open(&p).is_ok_and(|z| matches!(z.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
+    })
+}
+
 pub struct Magazyn {
     plik: PathBuf,
     zamek: Option<File>,
+    /// listy, których Windows nie umiał teraz odszyfrować: czekają na dysku na następny start
+    nieczytelne: Mutex<Vec<PathBuf>>,
 }
 impl Magazyn {
     pub fn nowy() -> Wynik<Magazyn> {
@@ -85,7 +122,7 @@ impl Magazyn {
             let plik = f.join(format!("zadania_{}.dat", nowy_uid()));
             match File::create(plik.with_extension("lock")) {
                 // inny silnik mógł właśnie uznać świeżą blokadę za porzuconą
-                Ok(z) if z.try_lock().is_ok() => return Ok(Magazyn { plik, zamek: Some(z) }),
+                Ok(z) if z.try_lock().is_ok() => return Ok(Magazyn { plik, zamek: Some(z), nieczytelne: Mutex::default() }),
                 Ok(_) => {}
                 Err(e) => ostatni = Some(e),
             }
@@ -95,8 +132,9 @@ impl Magazyn {
 
     /// Czy inny silnik też ma zapisane zadania.
     pub fn sa_cudze(&self) -> bool {
+        let zle = self.nieczytelne.lock().unwrap_or_else(|e| e.into_inner());
         std::fs::read_dir(self.plik.parent().unwrap_or(Path::new(""))).into_iter().flatten().flatten().map(|e| e.path()).any(|p| {
-            p != self.plik && p.extension().is_some_and(|e| e == "dat") && p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("zadania_"))
+            p != self.plik && !zle.contains(&p) && p.extension().is_some_and(|e| e == "dat") && p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("zadania_"))
         })
     }
 
@@ -133,9 +171,18 @@ impl Magazyn {
             if z.try_lock().is_err() {
                 continue;
             }
-            match std::fs::read(p.with_extension("dat")) {
-                Ok(b) => match harmonogram::dpapi(&b, false).map(zeroize::Zeroizing::new).and_then(|b| serde_json::from_slice::<Zapisane>(&b).ok()) {
-                    Some(s) => {
+            let dat = p.with_extension("dat");
+            if zle.contains(&dat) {
+                continue;
+            }
+            match std::fs::read(&dat) {
+                Ok(b) => match harmonogram::dpapi(&b, false).map(zeroize::Zeroizing::new).map(|b| serde_json::from_slice::<Zapisane>(&b).ok()) {
+                    // chwilowa odmowa Windows (klucze konta jeszcze niedostępne) nie może zabrać zadań na zawsze
+                    None if !std::fs::metadata(&dat).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|w| w.as_secs() > NIECZYTELNA_DNI * 86400)) => {
+                        zle.push(dat);
+                        continue;
+                    }
+                    Some(Some(s)) => {
                         razem.wznow_o = razem.wznow_o.max(s.wznow_o);
                         razem.sprzatanie.extend(s.sprzatanie);
                         for t in s.zadania {
@@ -145,7 +192,7 @@ impl Magazyn {
                             }
                         }
                     }
-                    None => {
+                    _ => {
                         // drugi raz nie ma po co próbować, ale kasować cudzych danych też nie
                         let _ = std::fs::rename(p.with_extension("dat"), p.with_extension("zle"));
                         zle.push(p.with_extension("zle"));
@@ -156,6 +203,7 @@ impl Magazyn {
             }
             pliki.push((zamek, z));
         }
+        self.nieczytelne.lock().unwrap_or_else(|e| e.into_inner()).clone_from(&zle);
         przejmij(razem)?;
         for (p, z) in pliki {
             let _ = std::fs::remove_file(p.with_extension("dat"));

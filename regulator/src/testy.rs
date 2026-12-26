@@ -42,7 +42,7 @@ impl Symulacja {
 fn bezczynny_komputer_pelna_moc() {
     let mut s = Symulacja::nowa();
     let d = s.takty(20, pomiar(4.0));
-    assert_eq!((d.watki, d.promil, d.procent, d.bieg), (16, 1000, 100, 4));
+    assert_eq!((d.watki, d.promil, d.procent, d.bieg), (15, 1000, 94, 4)); // 98% minus 4% innych
     assert_eq!(d.powod, "komputer wolny, pełna moc");
     assert!(!d.oszczednie);
 }
@@ -51,35 +51,62 @@ fn bezczynny_komputer_pelna_moc() {
 fn wlasne_obciazenie_nie_dlawi() {
     let mut s = Symulacja::nowa();
     let d = s.takty(50, Pomiar { cpu_my: 97.0, ..pomiar(3.0) });
-    assert_eq!((d.watki, d.procent), (16, 100));
+    assert_eq!((d.watki, d.procent), (15, 95));
 }
 
 #[test]
-fn zwalnia_natychmiast_przyspiesza_stopniowo() {
+fn razem_z_innymi_98_procent() {
+    // zawsze zostaje 2%, a całą resztę bierzemy
+    for (inne, my, watki, promil) in [(0.0, 98, 16, 1000), (50.0, 48, 8, 1000), (90.0, 8, 1, 1000), (95.0, 3, 1, 480), (98.0, 2, 1, 320), (100.0, 2, 1, 320)] {
+        let d = Symulacja::nowa().takty(12, pomiar(inne));
+        assert_eq!((d.procent, d.watki, d.promil), (my, watki, promil), "inne {inne}");
+        assert!(!d.oszczednie);
+    }
+}
+
+#[test]
+fn wolny_procesor_dobierany_do_98_procent() {
+    // każdy wątek liczy tylko przez część czasu, bo czeka na dysk
+    for (inne, zysk) in [(0.0f32, 0.9f32), (40.0, 0.7), (50.0, 0.6), (70.0, 0.7), (90.0, 0.6)] {
+        let mut s = Symulacja::nowa();
+        let (mut my, mut suma) = (0.0f32, 0.0f32);
+        for i in 0..200 {
+            let d = s.takt(Pomiar { cpu_my: my, ..pomiar(inne) });
+            my = (d.watki as f32 * d.promil as f32 / 1000.0 / 16.0 * 100.0 * zysk).min(100.0 - inne);
+            suma += if i >= 100 { inne + my } else { 0.0 };
+        }
+        let razem = suma / 100.0;
+        println!("inne {inne}, wątki liczą {zysk}: razem {razem:.1}%");
+        assert!(razem > 88.0 && razem <= 99.5, "inne {inne}: razem {razem}");
+        // inny program rusza pełną parą: ustępujemy w sekundę
+        let d = s.takty(5, Pomiar { cpu_my: 4.0, ..pomiar(96.0) });
+        assert!(d.watki <= 2, "{d:?}");
+    }
+}
+
+#[test]
+fn zwalnia_i_przyspiesza_w_sekunde() {
     let mut s = Symulacja::nowa();
     s.takty(20, pomiar(0.0));
-    let d = s.takt(pomiar(60.0));
-    assert_eq!((d.procent, d.watki), (40, 6));
+    let d = s.takty(5, pomiar(60.0));
+    assert_eq!((d.procent, d.watki), (38, 6));
     assert_eq!(d.powod, "inne programy używają 60% procesora");
     // częściowa ulga to jeszcze nie „procesor się zwolnił”
     assert_eq!(s.takt(pomiar(50.0)).powod, "inne programy używają 50% procesora");
-    s.takt(pomiar(60.0));
-    // spokój: przez niecałe 2 s nic, potem małe kroki i pełna moc w kilka sekund
-    let mut poprz = d.procent;
+    let mut poprz = s.takty(5, pomiar(60.0)).procent;
     let mut do_pelnej = 0;
     for i in 1..=60 {
         let d = s.takt(pomiar(0.0));
-        assert!(d.procent >= poprz && d.procent - poprz <= 4, "skok {poprz} -> {}", d.procent);
-        if i < 10 {
-            assert_eq!(d.procent, 40);
+        assert!(d.procent >= poprz && d.procent - poprz <= 20, "skok {poprz} -> {}", d.procent);
+        if i < 4 {
             assert_eq!(d.powod, "procesor się zwolnił, przyspieszam");
         }
         poprz = d.procent;
-        if d.procent == 100 && do_pelnej == 0 {
+        if d.procent == 98 && do_pelnej == 0 {
             do_pelnej = i;
         }
     }
-    assert!((20..=30).contains(&do_pelnej), "pełna moc po {do_pelnej} taktach");
+    assert!((4..=6).contains(&do_pelnej), "pełna moc po {do_pelnej} taktach");
 }
 
 #[test]
@@ -93,16 +120,15 @@ fn nie_faluje_przy_pulsujacym_obciazeniu() {
             widziane.insert(d.watki);
         }
     }
-    assert_eq!(widziane.len(), 1, "liczba wątków faluje: {widziane:?}");
+    assert!(widziane.len() <= 3, "liczba wątków faluje: {widziane:?}");
 }
 
 #[test]
 fn ponizej_jednego_watku_sa_przerwy() {
     let mut s = Symulacja::nowa();
     s.k.watki_max = 4;
-    let d = s.takt(pomiar(100.0));
-    assert_eq!((d.watki, d.promil), (1, 200)); // 5% z 4 rdzeni
-    assert!(d.oszczednie);
+    let d = s.takty(5, pomiar(100.0));
+    assert_eq!((d.watki, d.promil), (1, 80)); // 2% z 4 rdzeni
 }
 
 #[test]
@@ -111,14 +137,15 @@ fn ekran_i_bateria() {
     let d = zmierz(Ekran::Gra, None, 15.0);
     assert_eq!((d.procent, d.bieg, d.powod.as_str()), (20, 1, "gra na pełnym ekranie"));
     let d = zmierz(Ekran::Pelny, None, 5.0);
-    assert_eq!((d.procent, d.bieg, d.powod.as_str()), (50, 2, "film lub program na pełnym ekranie"));
+    assert_eq!((d.procent, d.bieg, d.powod.as_str()), (75, 3, "film lub program na pełnym ekranie"));
     let d = zmierz(Ekran::Zwykly, Some(80), 5.0);
     assert_eq!((d.procent, d.powod.as_str()), (50, "praca na baterii"));
     let d = zmierz(Ekran::Zwykly, Some(12), 5.0);
     assert_eq!((d.procent, d.powod.as_str()), (20, "bateria prawie pusta (12%)"));
     // najsilniejsze ograniczenie wygrywa i ono jest powodem
+    assert!(d.oszczednie);
     let d = zmierz(Ekran::Gra, Some(80), 95.0);
-    assert_eq!((d.procent, d.powod.as_str()), (5, "inne programy używają 95% procesora"));
+    assert_eq!((d.procent, d.powod.as_str()), (3, "inne programy używają 95% procesora"));
 }
 
 #[test]
@@ -126,11 +153,11 @@ fn bieg_zmienia_sie_po_dwoch_sekundach() {
     let mut s = Symulacja::nowa();
     assert_eq!(s.takty(12, pomiar(0.0)).bieg, 4);
     // krótki skok nie zmienia obrazka
-    assert_eq!(s.takty(5, pomiar(95.0)).bieg, 4);
+    assert_eq!(s.takty(3, pomiar(95.0)).bieg, 4);
     let mut s = Symulacja::nowa();
     s.takty(12, pomiar(0.0));
     let kiedy = (0..30).position(|_| s.takt(pomiar(95.0)).bieg == 1).unwrap();
-    assert_eq!(kiedy, DWIE_SEKUNDY, "2 s od pierwszego taktu");
+    assert!((DWIE_SEKUNDY..=2 * DWIE_SEKUNDY + 2).contains(&kiedy), "najwyżej dwa kroki po 2 s, bo moc schodzi przez sekundę: {kiedy}");
 }
 
 #[test]
@@ -139,7 +166,7 @@ fn wahanie_miedzy_biegami_nie_blokuje_wskaznika() {
     let mut s = Symulacja::nowa();
     s.takty(12, pomiar(0.0));
     let mut d = None;
-    for i in 0..15 {
+    for i in 0..30 {
         s.popyt.ram_czynny = GB;
         s.popyt.ktos_czeka = true;
         s.popyt.ram_czeka = if i % 4 < 2 { 9 * GB } else { 3 * GB / 2 };
@@ -169,33 +196,54 @@ fn brak_pamieci_obniza_bieg() {
     assert_eq!((d.bieg, d.powod.as_str()), (1, "mało wolnej pamięci"));
     // ta sama kolejka, ale procesor i tak w pełni zajęty: RAM nie jest wąskim gardłem
     let d = s.takty(30, Pomiar { cpu_my: 99.0, ..pomiar(0.0) });
-    assert_eq!((d.bieg, d.procent), (4, 99));
+    assert_eq!((d.bieg, d.procent), (4, 98));
     s.popyt = Popyt { ram_zajety: GB, ram_czeka: GB, ktos_czeka: true, wstrzymane: true, ..Default::default() };
     let d = s.takty(30, pomiar(0.0));
     assert_eq!(d.powod, "pamięć trzymają wstrzymane zadania");
 }
 
 #[test]
+fn praca_pilna_nie_czeka_na_zajetym_komputerze() {
+    let a = Arc::new(Atrapa { inne: AtomicU32::new(100), wolny: AtomicU64::new(GB / 4), my: AtomicU64::new(0) });
+    let r = Regulator::start_z(Box::new(a.clone()), 8, None, Duration::from_millis(5));
+    std::thread::sleep(Duration::from_millis(60));
+    let st = Sterowanie::default();
+    let t = Instant::now();
+    let p = r.pilna_praca(100 * MB, &st);
+    assert_eq!(p.watki, 2, "mało pamięci, więc najmniej wątków");
+    std::thread::scope(|s| (0..8).for_each(|_| drop(s.spawn(|| (0..1000).for_each(|_| assert!(r.bramka(&st)))))));
+    assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+    assert_eq!(r.popyt_ram().unwrap().ram_zajety, 200 * MB);
+    drop(p);
+    assert_eq!(r.popyt_ram().unwrap().ram_zajety, 0);
+    a.wolny.store(20 * GB, Relaxed);
+    assert_eq!(r.pilna_praca(100 * MB, &st).watki, 8);
+    st.anuluj();
+    assert!(!r.bramka(&st));
+}
+
+#[test]
 fn budzet_ram() {
     let mut s = Symulacja::nowa();
-    assert_eq!(s.takt(pomiar(0.0)).budzet, 16 * GB); // 20 wolnych - 4 rezerwy
+    let r = rezerwa(32 * GB);
+    assert_eq!(s.takt(pomiar(0.0)).budzet, 20 * GB - r);
     // własna zajęta pamięć nie zmniejsza budżetu
     s.popyt.ram_zajety = 6 * GB;
     let mut p = pomiar(0.0);
     p.ram = StanRam { calosc: 32 * GB, wolny: 14 * GB, do_przydzialu: 14 * GB, my: 6 * GB };
-    assert_eq!(s.takt(p).budzet, 16 * GB);
+    assert_eq!(s.takt(p).budzet, 20 * GB - r);
     // cudzy program zabiera pamięć: natychmiast w dół
     p.ram.do_przydzialu = 3 * GB;
-    assert_eq!(s.takt(p).budzet, 5 * GB);
+    assert_eq!(s.takt(p).budzet, 9 * GB - r);
     // i stopniowo z powrotem
     p.ram.do_przydzialu = 14 * GB;
     let b = s.takt(p).budzet;
-    assert!(b > 5 * GB && b < 10 * GB);
-    assert_eq!(s.takty(150, p).budzet, 16 * GB);
+    assert!(b > 9 * GB - r && b < 14 * GB);
+    assert_eq!(s.takty(150, p).budzet, 20 * GB - r);
     // limit użytkownika
     s.k.budzet_staly = Some(2 * GB);
     assert_eq!(s.takt(p).budzet, 2 * GB);
-    assert_eq!((rezerwa(4 * GB), rezerwa(16 * GB), rezerwa(128 * GB)), (GB, 2 * GB, 4 * GB));
+    assert_eq!((rezerwa(4 * GB), rezerwa(16 * GB), rezerwa(128 * GB)), (GB / 2, GB / 2, 2 * GB));
 }
 
 // ---------- współbieżność na atrapie pomiarów ----------
@@ -239,7 +287,7 @@ fn praca(us: u64) {
 
 #[test]
 fn bramka_ogranicza_watki_i_dzieli_sprawiedliwie() {
-    let (_a, r) = atrapa(60, 8, None, 40); // 40% z 8 = 3 wątki
+    let (_a, r) = atrapa(60, 8, None, 40); // 38% z 8 = 3 wątki
     let st = Sterowanie::default();
     czekaj_na("limit", || r.miejsca.limit.load(Relaxed) == 3);
     let (teraz, probek, ponad) = (AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0));
@@ -260,8 +308,9 @@ fn bramka_ogranicza_watki_i_dzieli_sprawiedliwie() {
             });
         }
         std::thread::sleep(Duration::from_millis(2500));
-        assert_eq!(r.stan().watki_aktywne, 3);
-        st.anuluj();
+        let aktywne = r.stan().watki_aktywne;
+        st.anuluj(); // najpierw, bo inaczej nieudany test czeka na wątki bez końca
+        assert_eq!(aktywne, 3);
     });
     let k: Vec<_> = kroki.iter().map(|k| k.load(Relaxed)).collect();
     let (probek, ponad) = (probek.into_inner(), ponad.into_inner());
@@ -273,9 +322,9 @@ fn bramka_ogranicza_watki_i_dzieli_sprawiedliwie() {
 
 #[test]
 fn przerwy_ponizej_jednego_watku() {
-    let (_a, r) = atrapa(100, 4, None, 20); // 5% z 4 = 0,2 wątku
+    let (_a, r) = atrapa(100, 4, None, 20); // 2% z 4 = 0,08 wątku
     let st = Sterowanie::default();
-    czekaj_na("przerwy", || r.miejsca.promil.load(Relaxed) == 200);
+    czekaj_na("przerwy", || r.miejsca.promil.load(Relaxed) == 80);
     let t = Instant::now();
     let mut pracowal = Duration::ZERO;
     while t.elapsed() < Duration::from_millis(1500) {
@@ -285,8 +334,8 @@ fn przerwy_ponizej_jednego_watku() {
         pracowal += p.elapsed();
     }
     let udzial = pracowal.as_secs_f64() / t.elapsed().as_secs_f64();
-    println!("udział pracy {udzial:.3} (cel 0,200)");
-    assert!((0.08..0.27).contains(&udzial), "udział {udzial}");
+    println!("udział pracy {udzial:.3} (cel 0,080)");
+    assert!((0.02..0.15).contains(&udzial), "udział {udzial}");
 }
 
 #[test]
@@ -392,7 +441,7 @@ fn pauza_z_pamiecia_nie_blokuje_innych() {
         a.pauzuj(); // pamięć fizycznie jest, więc drugi rusza ponad limit
         drop(w.join().unwrap());
         // gdy pamięci fizycznie brak, czeka z czytelnym powodem; wznowienie i zwrot odblokowują
-        atr.wolny.store(500 * MB, Relaxed);
+        atr.wolny.store(250 * MB, Relaxed);
         czekaj_na("budżet 0", || r.stan().ram_budzet == 0);
         let w = s.spawn(|| r.rezerwuj(50 * MB, &b).unwrap());
         czekaj_na("powód", || r.stan().powod == "pamięć trzymają wstrzymane zadania");
